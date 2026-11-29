@@ -1,10 +1,10 @@
 export interface McpStatus { phase: 'starting' | 'ready' | 'stopped' | 'error'; url: string | null; message: string; tools: string[] }
 export type CodexPairingStatus = 'paired' | 'unpaired' | 'outdated' | 'stored' | 'unknown'
-export type McpConfigFormat = 'json' | 'codex' | 'deepseek' | 'mimocode' | 'workbuddy' | 'kimi' | 'token' | 'url' | 'bearer'
+export type McpConfigFormat = 'json' | 'codex' | 'deepseek' | 'mimocode' | 'workbuddy' | 'kimi' | 'antigravity' | 'token' | 'url' | 'bearer'
 export type WorkbuddyConfigStatus = 'written' | 'missing' | 'invalid' | 'unknown'
 export type WorkbuddyTrustStatus = 'approved' | 'pending' | 'unknown'
 export interface WorkbuddyInstallStatus { config: WorkbuddyConfigStatus; pairing: CodexPairingStatus; trust: WorkbuddyTrustStatus }
-export const AGENT_CLIENTS = ['codex', 'deepseek', 'workbuddy', 'mimo', 'kimi'] as const
+export const AGENT_CLIENTS = ['codex', 'deepseek', 'workbuddy', 'mimo', 'kimi', 'antigravity'] as const
 export type AgentClient = typeof AGENT_CLIENTS[number]
 export interface AgentInstallStatus {
   installation: 'installed' | 'disabled' | 'partial' | 'not-installed' | 'unknown'

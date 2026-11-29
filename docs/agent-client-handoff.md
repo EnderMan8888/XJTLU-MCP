@@ -84,8 +84,9 @@
 | 腾讯 WorkBuddy | 触发安装；隔离测试核对配置合并、密钥和信任状态 | 已保存配置，信任记录存在，待新会话复核工具 |
 | Xiaomi MiMo Code | 触发安装；配置、配对或插件登记不完整时提示检查状态 | 已保存配置和环境变量，已登记插件，待重启客户端并在新会话复核工具 |
 | Kimi Code | 一键合并用户级 `mcpServers.xjtlu` 并保存配对密钥，也可复制配置 | 桌面端交付已保存配置，独立 MCP 客户端验证了工具发现及调用，待在 Kimi Code 新会话复核 |
+| Google Antigravity | 一键合并 `%USERPROFILE%\.gemini\config\mcp_config.json` 的 `mcpServers.xjtlu`（`url` + `headers.Authorization`），支持卸载清理与复制配置（2026-11-27 新增，位于 Kimi Code 卡片之后） | 已验证：工作台一键安装生效，Antigravity 会话内发现全部 20 项工具并成功调用 `get_connection_status`、`get_timetable`、`get_attendance_summary` |
 
-[DeepSeek Harness 接入说明](agent-clients/deepseek-harness/README.md) · [Kimi Code 接入说明](agent-clients/kimi-code/README.md)
+[DeepSeek Harness 接入说明](agent-clients/deepseek-harness/README.md) · [Kimi Code 接入说明](agent-clients/kimi-code/README.md) · [Antigravity 接入说明](agent-clients/antigravity/README.md)
 
 ## 分发提示词
 

@@ -2,6 +2,7 @@ import type { McpKeyStore } from '../infrastructure/mcp-key-store.ts'
 import type { McpConfigFormat, McpStatus } from '../shared/mcp.ts'
 import type { CampusQueries } from '../mcp/campus-queries.ts'
 import { MCP_PORT, MCP_TOOL_NAMES, startCampusMcp } from '../mcp/server.ts'
+import { antigravityConfigEntry } from './antigravity.ts'
 import { kimiConfigEntry } from './kimi-code.ts'
 
 export class McpService {
@@ -72,6 +73,13 @@ export class McpService {
       write(JSON.stringify({
         mcpServers: {
           xjtlu: kimiConfigEntry(this.listener.url)
+        }
+      }, null, 2))
+    }
+    else if (format === 'antigravity') {
+      write(JSON.stringify({
+        mcpServers: {
+          xjtlu: antigravityConfigEntry(this.token, this.listener.url)
         }
       }, null, 2))
     }

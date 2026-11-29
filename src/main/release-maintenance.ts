@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { inspectAntigravityAgent, uninstallAntigravity } from './antigravity'
 import { cleanupCodexAgent, inspectCodexAgent, migrateCodexMarketplace } from './codex-plugin'
 import { cleanupDeepseekAgent, inspectDeepseekAgent } from './deepseek-harness'
 import { inspectKimiAgent, uninstallKimiCode } from './kimi-code'
@@ -22,7 +23,8 @@ const targets = [
   { name: 'DeepSeek Harness', inspect: () => inspectDeepseekAgent(appData, '', version), remove: () => cleanupDeepseekAgent(appData, userData) },
   { name: '腾讯 WorkBuddy', inspect: () => inspectWorkbuddyAgent(''), remove: uninstallWorkbuddy },
   { name: 'Xiaomi MiMo Code', inspect: () => inspectMimoAgent('', version), remove: () => removeConnector(() => inspectMimoAgent('', version), uninstallMimo) },
-  { name: 'Kimi Code', inspect: () => inspectKimiAgent(''), remove: () => removeConnector(() => inspectKimiAgent(''), uninstallKimiCode) }
+  { name: 'Kimi Code', inspect: () => inspectKimiAgent(''), remove: () => removeConnector(() => inspectKimiAgent(''), uninstallKimiCode) },
+  { name: 'Antigravity', inspect: () => inspectAntigravityAgent(''), remove: uninstallAntigravity }
 ]
 
 async function removeConnector(inspect: () => Promise<AgentInstallStatus>, uninstall: () => Promise<void>): Promise<boolean> {

@@ -14,6 +14,7 @@ import { MailError, OutlookMail, type MailAction } from '../providers/outlook-ma
 const canaryName = 'X-OWA-CANARY'
 const maxResponseBytes = 4 * 1024 * 1024
 const loginNeeded = () => new MailError('not_connected', '请先从桌面应用登录邮箱，再调用邮件工具。')
+const sessionChanged = () => new MailError('mail_session_changed', '邮箱会话已更改。')
 const sendingDisabled = () => new MailError('send_disabled', '请在「账号与设置 → 西浦邮箱」开启 Agent 发送邮件。')
 const archiveUnavailable = '本机邮件存储暂不可用，请检查西浦邮箱设置。'
 type MailboxSession = { origin: string; canary: string; cookieHeader: string }
@@ -48,28 +49,37 @@ export class MailService {
   private window: BrowserWindow | null = null
   private activeOrigin: string | null = null
   private sessionScope = new AbortController()
+  private recoveryScope = new AbortController()
+  private recovery: Promise<boolean> | null = null
+  private finishRecovery: ((connected: boolean) => void) | null = null
   private reset: Promise<void> = Promise.resolve()
   private checkPending: Promise<MailState> | null = null
   private sending = false
   private checkedOnEntry = false
+  private hadSession = false
   private automatic = false
   private loginTimeout: ReturnType<typeof setTimeout> | null = null
   private loginAttempt = ''
   private submitted = false
   private archiveOwner: { sessionKey: string; result: Promise<string> } | null = null
 
-  constructor(private account: AccountService, private publish: (state: MailState) => void, private archive: MailArchive) {
+  constructor(private account: AccountService, private publish: (state: MailState) => void, private archive: MailArchive,
+    private recoveryParent: () => BrowserWindow | null = () => null) {
     this.state.archive = { enabled: archive.enabled, revision: archive.revision, issue: null }
     this.school.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     this.school.setPermissionCheckHandler(() => false)
     this.school.cookies.on('changed', (_event, cookie, cause, removed) => {
       if (cookie.name !== canaryName || removed && cause === 'overwrite') return
+      if (this.state.phase === 'idle' && this.checkedOnEntry) return
       if (this.activeOrigin && cookie.domain && new URL(this.activeOrigin).hostname !== cookie.domain.replace(/^\./, '')) return
       if (removed) {
         this.cancelRequests()
         this.update({ sendEnabled: false })
       }
-      void this.check()
+      const { signal } = this.recoveryScope
+      void this.check().then(() => {
+        if (!signal.aborted && removed) return this.reconnect()
+      })
     })
   }
 
@@ -78,6 +88,10 @@ export class MailService {
   private update(patch: Partial<MailState>): void {
     this.state = { ...this.state, ...patch }
     this.publish(this.getState())
+    if (patch.phase && patch.phase !== 'authenticating') {
+      this.finishRecovery?.(patch.phase === 'connected')
+      this.finishRecovery = null
+    }
   }
 
   setSendEnabled(enabled: boolean): MailState {
@@ -117,7 +131,7 @@ export class MailService {
   async restore(parent: BrowserWindow): Promise<void> {
     if (this.checkedOnEntry || this.state.phase !== 'idle') return
     this.checkedOnEntry = true
-    const scope = this.sessionScope
+    const scope = this.recoveryScope
     const state = await this.check()
     if (state.phase !== 'manual-login-required' || scope.signal.aborted) return
     const account = await this.account.status()
@@ -125,19 +139,27 @@ export class MailService {
   }
 
   async open(parent: BrowserWindow, mode: MailLogin): Promise<void> {
+    if (mode === 'campus' && this.automatic) return
+    this.cancelRecovery()
+    return this.openLogin(parent, mode, this.recoveryScope.signal)
+  }
+
+  private async openLogin(parent: BrowserWindow, mode: MailLogin, signal: AbortSignal): Promise<void> {
     await this.reset
-    if (parent.isDestroyed()) return
+    if (parent.isDestroyed() || signal.aborted) return
     if (this.window && !this.window.isDestroyed()) {
       if (mode === 'manual' && !this.automatic) { showSchoolLoginWindow(this.window); return }
       if (mode === 'campus' && this.automatic) return
       this.window.destroy()
     }
     this.cancelRequests()
+    this.hadSession = false
     this.activeOrigin = new URL(CAMPUS_MAIL_URL).origin
     this.loginAttempt = randomUUID()
     this.submitted = false
     this.automatic = mode === 'campus'
-    this.update({ phase: 'authenticating', message: this.automatic ? '正在连接西浦邮箱并尝试自动登录。' : '正在打开官方邮箱登录窗口。' })
+    this.update({ phase: 'authenticating', sendEnabled: false,
+      message: this.automatic ? '正在连接西浦邮箱并尝试自动登录。' : '正在打开官方邮箱登录窗口。' })
     const window = createCampusMailWindow(parent, this.school, CAMPUS_MAIL_URL, page => void this.pageLoaded(page), message => {
       this.stopAutomaticLogin()
       this.update({ phase: 'error', message })
@@ -152,6 +174,44 @@ export class MailService {
       this.stopAutomaticLogin()
       if (this.state.phase === 'authenticating') this.update({ phase: 'manual-login-required', message: loginNeeded().message })
     })
+  }
+
+  private reconnect(): Promise<boolean> | null {
+    if (this.recovery) return this.recovery
+    if (this.state.phase !== 'expired') return null
+    const parent = this.recoveryParent()
+    if (!parent || parent.isDestroyed()) return null
+    const { signal } = this.recoveryScope
+    const recovery = (async () => {
+      const account = await this.account.status()
+      if (signal.aborted || this.state.phase !== 'expired' || this.recoveryParent() !== parent) return false
+      if (!account.saved) {
+        this.update({ phase: 'manual-login-required', message: '邮箱会话已过期。请手动登录，或先保存学校账号。' })
+        return false
+      }
+      await this.openLogin(parent, 'campus', signal)
+      const { phase } = this.getState()
+      if (signal.aborted || phase !== 'authenticating') return !signal.aborted && phase === 'connected'
+      return new Promise<boolean>(resolve => { this.finishRecovery = resolve })
+    })().catch(() => {
+      if (!signal.aborted) {
+        this.stopAutomaticLogin()
+        this.update({ phase: 'manual-login-required', message: '邮箱自动重登未完成，请重试或手动登录。' })
+      }
+      return false
+    }).finally(() => {
+      if (this.recovery === recovery) this.recovery = null
+    })
+    this.recovery = recovery
+    return recovery
+  }
+
+  private cancelRecovery(): void {
+    this.recoveryScope.abort()
+    this.recoveryScope = new AbortController()
+    this.recovery = null
+    this.finishRecovery?.(false)
+    this.finishRecovery = null
   }
 
   private stopAutomaticLogin(): void {
@@ -285,11 +345,12 @@ export class MailService {
     return result
   }
 
-  private async read<T>(operation: () => Promise<T>): Promise<T> {
+  private async readOnce<T>(operation: (scope: AbortController) => Promise<T>): Promise<T> {
     const scope = this.sessionScope
     try {
-      const result = await operation()
+      const result = await operation(scope)
       scope.signal.throwIfAborted()
+      this.hadSession = true
       if (this.state.phase !== 'connected') this.update({ phase: 'connected', message: '已连接 Outlook。' })
       if (this.automatic) {
         this.stopAutomaticLogin()
@@ -297,21 +358,52 @@ export class MailService {
       }
       return result
     } catch (error) {
-      if (scope.signal.aborted) throw new MailError('mail_session_changed', '邮箱会话已更改。')
       const failure = error instanceof MailError ? error : new MailError('mail_read_failed', '未能完成邮箱操作。')
+      if (scope.signal.aborted) throw failure.code === 'delivery_unknown' ? failure : sessionChanged()
       if (failure.code === 'not_connected') {
-        if (this.automatic || this.state.phase === 'verification-required') throw failure
-        if (this.state.phase === 'connected' || this.state.phase === 'error') this.cancelRequests()
-        this.update({ phase: 'manual-login-required', message: failure.message, sendEnabled: false })
+        if (this.hadSession) {
+          if (this.state.phase !== 'expired') this.cancelRequests()
+          this.update({ phase: 'expired', message: '邮箱会话已过期，请重新登录。', sendEnabled: false })
+        } else if (this.state.phase === 'idle' || this.state.phase === 'error') {
+          this.update({ phase: 'manual-login-required', message: failure.message, sendEnabled: false })
+        }
+      } else if (this.state.phase !== 'authenticating' && ['mail_network_error', 'mail_http_error', 'mail_invalid_response', 'mail_access_denied'].includes(failure.code)) {
+        this.update({ phase: 'error', message: failure.message })
       }
-      else if (['mail_network_error', 'mail_http_error', 'mail_invalid_response', 'mail_access_denied'].includes(failure.code)) this.update({ phase: 'error', message: failure.message })
       throw failure
+    }
+  }
+
+  private async read<T>(operation: (scope: AbortController) => Promise<T>): Promise<T> {
+    const { signal } = this.recoveryScope
+    let recovery = this.reconnect()
+    if (!recovery) {
+      try { return await this.readOnce(operation) }
+      catch (error) {
+        if (signal.aborted || !(error instanceof MailError)) throw error
+        if (error.code === 'mail_session_changed') await this.checkPending
+        else if (error.code !== 'not_connected') throw error
+        if (signal.aborted) throw sessionChanged()
+        recovery = this.reconnect()
+        if (!recovery) throw error
+      }
+    }
+    const connected = await recovery
+    if (signal.aborted) throw sessionChanged()
+    if (!connected) throw new MailError('not_connected', this.state.message)
+    try { return await this.readOnce(operation) }
+    catch (error) {
+      if (!signal.aborted && this.state.phase === 'expired') {
+        this.hadSession = false
+        this.update({ phase: 'manual-login-required', message: '邮箱仍需重新登录，请重试或手动登录。' })
+      }
+      throw error
     }
   }
 
   check(): Promise<MailState> {
     if (!this.checkPending) {
-      const pending = this.list({ limit: 1 }).then(() => this.getState(), () => this.getState()).finally(() => {
+      const pending = this.readOnce(() => this.outlook.list('inbox', 0, 1)).then(() => this.getState(), () => this.getState()).finally(() => {
         if (this.checkPending === pending) this.checkPending = null
       })
       this.checkPending = pending
@@ -338,8 +430,8 @@ export class MailService {
 
   private async withDisplayRead<T>(read: (outlook: OutlookMail) => Promise<T>, save: (owner: string, revision: number, data: T) => Promise<void>): Promise<T> {
     if (!this.archive.enabled) return this.read(() => read(this.outlook))
-    const scope = this.sessionScope, revision = this.archive.revision
-    return this.read(async () => {
+    const revision = this.archive.revision
+    return this.read(async scope => {
       await this.reset
       const current = await this.findSession(scope.signal)
       if (!current) throw loginNeeded()
@@ -387,7 +479,9 @@ export class MailService {
   }
 
   async displayMessage(id: string): Promise<MailMessage> {
+    const { signal } = this.recoveryScope
     const cached = await this.archived((owner, revision) => this.archive.get(owner, revision, id))
+    if (signal.aborted) throw sessionChanged()
     if (cached) return cached
     return this.withDisplayRead(async outlook => {
       try { return await outlook.get(id, 'HTML') }
@@ -425,7 +519,11 @@ export class MailService {
     if (!this.state.sendEnabled) throw sendingDisabled()
     if (this.sending) throw new MailError('mail_busy', '上一封邮件仍在发送，请等待结果。')
     this.sending = true
-    try { await this.read(() => this.outlook.send(message)) }
+    try { await this.readOnce(() => this.outlook.send(message)) }
+    catch (error) {
+      if (error instanceof MailError && error.code === 'not_connected') void this.reconnect()
+      throw error
+    }
     finally { this.sending = false }
   }
 
@@ -438,6 +536,7 @@ export class MailService {
   }
 
   async cancelAccountAutomation(): Promise<void> {
+    this.cancelRecovery()
     this.cancelRequests()
     this.window?.destroy()
   }
@@ -448,14 +547,16 @@ export class MailService {
 
   disconnect(): Promise<void> {
     this.checkedOnEntry = true
+    this.cancelRecovery()
     this.cancelRequests()
     this.window?.destroy()
     this.activeOrigin = null
+    this.hadSession = false
     this.update({ ...initialMailState, sessionRevision: this.state.sessionRevision, archive: this.state.archive })
     const clear = this.reset.catch(() => {}).then(() => this.school.clearStorageData())
     this.reset = clear
     return clear
   }
 
-  dispose(): void { this.cancelRequests(); this.window?.destroy() }
+  dispose(): void { this.cancelRecovery(); this.cancelRequests(); this.window?.destroy() }
 }

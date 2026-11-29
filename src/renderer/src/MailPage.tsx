@@ -46,7 +46,7 @@ export function MailPage({ state, api }: { state: MailState; api?: MailBridge })
 
   const connected = state.phase === 'connected'
   const connecting = state.phase === 'authenticating' || state.phase === 'loading'
-  const manualAction = schoolLoginAction(state.phase) ?? (state.phase === 'error' ? '手动登录' : null)
+  const manualAction = schoolLoginAction(state.phase) ?? (state.phase === 'error' || state.phase === 'expired' ? '手动登录' : null)
   const showMailbox = api && (connected || state.phase === 'error')
   return <>
     <div className="heading">
@@ -87,7 +87,7 @@ export function MailPage({ state, api }: { state: MailState; api?: MailBridge })
           <p>连接后读取{folders[folder]}。</p>
         </div>
       </section>}
-    {connected && <footer className="page-footer"><p>来源：西浦邮箱。</p><button className="text-button" type="button" disabled={!api || busy} onClick={() => void run(() => api!.disconnect())}>退出邮箱</button></footer>}
+    {(connected || connecting || state.phase === 'expired') && <footer className="page-footer"><p>来源：西浦邮箱。</p><button className="text-button" type="button" disabled={!api || busy} onClick={() => void run(() => api!.disconnect())}>退出邮箱</button></footer>}
   </>
 }
 

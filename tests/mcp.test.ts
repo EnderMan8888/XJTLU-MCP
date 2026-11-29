@@ -537,12 +537,16 @@ it('MCP service copies configuration through the main process and revokes old ke
   const kimi = JSON.parse(copied).mcpServers.xjtlu
   assert.deepEqual(kimi, { url: address, bearerTokenEnvVar: 'XJTLU_MCP_TOKEN' })
   assert.ok(!copied.includes(token))
+  service.copyConfig('antigravity', text => { copied = text })
+  const antigravity = JSON.parse(copied).mcpServers.xjtlu
+  assert.deepEqual(antigravity, { url: address, headers: { Authorization: `Bearer ${token}` } })
   const fixtureEnv = { XJTLU_MCP_TOKEN: token }
   const clientConfigs = [
     { url: harness.url, auth: harness.headers.Authorization.replace('${credential:XJTLU_MCP_TOKEN}', fixtureEnv.XJTLU_MCP_TOKEN) },
     { url: workbuddy.url, auth: workbuddy.headers.Authorization },
     { url: mimo.url, auth: mimo.headers.Authorization },
-    { url: kimi.url, auth: `Bearer ${fixtureEnv[kimi.bearerTokenEnvVar as keyof typeof fixtureEnv]}` }
+    { url: kimi.url, auth: `Bearer ${fixtureEnv[kimi.bearerTokenEnvVar as keyof typeof fixtureEnv]}` },
+    { url: antigravity.url, auth: antigravity.headers.Authorization }
   ]
   for (const { url, auth } of clientConfigs) {
     const client = await connect(url, auth.slice('Bearer '.length))

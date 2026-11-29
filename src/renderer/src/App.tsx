@@ -15,7 +15,7 @@ import { LmcPage } from './LmcPage'
 import { MailPage } from './MailPage'
 import { initialMailState } from '../../shared/mail'
 import { initialLmcState, type LmcState } from '../../shared/lmc'
-import { SCHOOL_SERVICES, type AutoReloginSettings, type SchoolService } from '../../shared/auto-relogin'
+import { AUTO_RELOGIN_SERVICES, type AutoReloginService, type AutoReloginSettings } from '../../shared/auto-relogin'
 
 type Page = 'home' | 'account' | 'ams' | 'ebridge' | 'library' | 'lmc' | 'mail' | 'mcp'
 const labels: Record<Page, string> = { home: '首页', account: '账号与设置', ams: 'AMS 出勤', ebridge: 'eBridge 教务', library:'图书馆座位', lmc: 'Learning Mall Core', mail: '西浦邮箱', mcp: 'Agent 连接' }
@@ -65,7 +65,7 @@ export function App(): React.JSX.Element {
     try { await operation() } catch { setError(failureMessage) } finally { setAction(false) }
   }
   const navigate = (target: Page): void => { setError(''); setPage(target); pageScroll.current?.scrollTo(0, 0) }
-  const saveAutoRelogin = async (service: SchoolService, enabled: boolean): Promise<void> => {
+  const saveAutoRelogin = async (service: AutoReloginService, enabled: boolean): Promise<void> => {
     setSavingRelogin(true)
     setReloginError('')
     try { setAutoRelogin(await api.settings.setAutoRelogin(service, enabled)) }
@@ -135,7 +135,7 @@ export function App(): React.JSX.Element {
               <h2 id="auto-relogin-heading">会话过期后自动重登</h2>
               <p>开启后，需要在线读取时会用已保存的学校账号恢复连接。普通课表查询仍优先读取缓存。</p>
             </div>
-            {SCHOOL_SERVICES.map(service => <label key={service} className="account-toggle-row">
+            {AUTO_RELOGIN_SERVICES.map(service => <label key={service} className="account-toggle-row">
               <span>{labels[service]}</span>
               <input type="checkbox" role="switch" checked={autoRelogin?.[service] ?? false}
                 disabled={!autoRelogin || savingRelogin} onChange={event => void saveAutoRelogin(service, event.target.checked)} />
@@ -145,7 +145,7 @@ export function App(): React.JSX.Element {
           <section className="card account-card" aria-labelledby="mail-settings">
             <div className="account-intro"><h2 id="mail-settings">西浦邮箱</h2></div>
             <label className="account-toggle-row">
-              <span className="account-setting-text">允许 Agent 发送邮件<small>重启应用或退出邮箱后关闭。</small></span>
+              <span className="account-setting-text">允许 Agent 发送邮件<small>重启应用、退出邮箱或邮箱会话过期后关闭。</small></span>
               <input type="checkbox" role="switch" checked={mail.sendEnabled} disabled={!api || action || !mail.sendEnabled && mail.phase !== 'connected'}
                 onChange={event => { const enabled = event.currentTarget.checked; if (api) void run(async () => { await api.mail.setSendEnabled(enabled) }, '无法更改邮件发送设置。') }} />
             </label>

@@ -21,6 +21,7 @@ import { inspectMimoAgent, saveMimoInstall, uninstallMimo } from './mimo-code'
 import { inspectWorkbuddyAgent, saveWorkbuddyInstall, uninstallWorkbuddy } from './workbuddy'
 import { inspectDeepseekAgent, installDeepseekPlugin, saveDeepseekKey, uninstallDeepseekPlugin } from './deepseek-harness'
 import { inspectKimiAgent, installKimiCode, uninstallKimiCode } from './kimi-code'
+import { inspectAntigravityAgent, installAntigravity, uninstallAntigravity } from './antigravity'
 import { AGENT_CLIENTS } from '../shared/mcp'
 import { LmcService } from './lmc-service'
 import { MailService } from './mail-service'
@@ -29,7 +30,7 @@ import { MailError } from '../providers/outlook-mail'
 import type { MailReadResult } from '../shared/mail'
 import { AutoReloginStore } from '../infrastructure/auto-relogin-store'
 import { AutoRelogin } from '../services/auto-relogin'
-import { SCHOOL_SERVICES, type SchoolService } from '../shared/auto-relogin'
+import { AUTO_RELOGIN_SERVICES, type SchoolService } from '../shared/auto-relogin'
 import { z } from 'zod'
 import trayIcon from './assets/tray.ico?asset'
 
@@ -141,10 +142,11 @@ else {
     account.subscribe(lmc)
     const mailArchive = new MailArchive(userData, localCrypto)
     await mailArchive.load()
-    mail = new MailService(account, state => { if (main && !main.isDestroyed()) main.webContents.send('mail:state', state) }, mailArchive)
-    account.subscribe(mail)
     const reloginSettings = new AutoReloginStore(userData)
     await reloginSettings.load()
+    mail = new MailService(account, state => { if (main && !main.isDestroyed()) main.webContents.send('mail:state', state) }, mailArchive,
+      () => !quitting && reloginSettings.enabled('mail') ? main : null)
+    account.subscribe(mail)
     const connections = {
       ams: { phase: () => ams.getState().phase, connect: () => ams.reconnect(false) },
       ebridge: { phase: () => ebridge.getState().phase, connect: () => ebridge.connect() },
@@ -210,7 +212,12 @@ else {
         install: (token: string, url: string) => saveMimoInstall(token, url, version),
         uninstall: uninstallMimo
       },
-      kimi: { inspect: inspectKimiAgent, install: installKimiCode, uninstall: uninstallKimiCode }
+      kimi: { inspect: inspectKimiAgent, install: installKimiCode, uninstall: uninstallKimiCode },
+      antigravity: {
+        inspect: inspectAntigravityAgent,
+        install: (token: string, url: string) => installAntigravity(token, url),
+        uninstall: async () => { await uninstallAntigravity() }
+      }
     }
     const readMail = async <T>(operation: () => Promise<T>): Promise<MailReadResult<T>> => {
       try { return { ok: true, value: await operation() } }
@@ -219,7 +226,7 @@ else {
     const handlers = {
       'settings:get-auto-relogin': () => reloginSettings.get(),
       'settings:set-auto-relogin': (value: unknown) => {
-        const { service, enabled } = z.object({ service: z.enum(SCHOOL_SERVICES), enabled: z.boolean() }).strict().parse(value)
+        const { service, enabled } = z.object({ service: z.enum(AUTO_RELOGIN_SERVICES), enabled: z.boolean() }).strict().parse(value)
         return reloginSettings.set(service, enabled)
       },
       'lmc:get-state': () => lmc.getState(),
@@ -292,7 +299,7 @@ else {
         await shell.openExternal(link)
       },
       'mcp:copy-config': (value: unknown) => {
-        const format = z.enum(['json', 'codex', 'deepseek', 'mimocode', 'workbuddy', 'kimi', 'token', 'url', 'bearer']).parse(value)
+        const format = z.enum(['json', 'codex', 'deepseek', 'mimocode', 'workbuddy', 'kimi', 'antigravity', 'token', 'url', 'bearer']).parse(value)
         mcp.copyConfig(format, text => clipboard.writeText(text))
       },
       'mcp:set-enabled': (value: unknown) => { if (typeof value !== 'boolean') throw new Error('Unsupported setting'); return mcp.setEnabled(value) },

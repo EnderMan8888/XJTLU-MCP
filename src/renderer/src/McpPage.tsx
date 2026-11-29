@@ -114,6 +114,7 @@ export function McpPage({ api }: { api: McpBridge | undefined }): React.JSX.Elem
         <button disabled={!ready || busy} onClick={() => copy('workbuddy')}>复制 WorkBuddy 配置</button>
         <button disabled={!ready || busy} onClick={() => copy('mimocode')}>复制 MiMo Code 配置</button>
         <button disabled={!ready || busy} onClick={() => copy('kimi')}>复制 Kimi Code 配置</button>
+        <button disabled={!ready || busy} onClick={() => copy('antigravity')}>复制 Antigravity 配置</button>
         <button disabled={!ready || busy} onClick={() => copy('json')}>复制通用配置</button>
         <button disabled={!ready || busy} onClick={() => copy('token')}>复制访问密钥</button>
       </div>
@@ -154,6 +155,10 @@ export function McpPage({ api }: { api: McpBridge | undefined }): React.JSX.Elem
     <AgentClientCard client="kimi" name="Kimi Code" api={api} busy={busy} ready={ready}
       summary={<>一键安装将 <code>xjtlu</code> 合并到 Kimi Code 的用户配置并保存访问密钥。</>}>
       完全退出并重启 Kimi Code 后，新建本地会话验证 <code>mcp__xjtlu__get_connection_status</code>。重置密钥后再点一次安装。
+    </AgentClientCard>
+    <AgentClientCard client="antigravity" name="Antigravity" api={api} busy={busy} ready={ready}
+      summary="Google Antigravity（App、IDE 与 CLI）的本机 MCP 接入">
+      一键安装会把 <code>mcpServers.xjtlu</code> 写入 <code>%USERPROFILE%\.gemini\config\mcp_config.json</code>（Streamable HTTP 地址与 <code>Authorization</code> 请求头），保留同一文件中的其他 MCP 服务，首次写入非空配置前自动留备份。保存后重新打开 Antigravity（或在 <strong>Customizations → MCP Servers</strong> 刷新），在新会话调用 <code>get_connection_status</code> 验证。重置访问密钥后再点一次重新安装即可更新。
     </AgentClientCard>
     <section className="card mcp-card"><h2>可用工具</h2><div className="mcp-tools">{Object.entries(MCP_TOOLS).map(([name, description]) => <div key={name}><code>{name}</code><span>{description}</span></div>)}</div></section>
     <div className="account-explanation"><h2>使用方式</h2><ol><li>在应用中连接 AMS、eBridge 等需要查询的学校服务。</li><li>打开 ChatGPT 安装插件，或复制配置到其他本机 Agent。</li><li>保持本程序运行，再向 Agent 询问课程、考试或出勤。</li></ol><p>最小化窗口时，Agent 连接继续运行。Windows 上点右上角 × 会收起到系统托盘。需要停止时，可点「关闭本次连接」，或在托盘菜单中退出程序。</p><p>日期按北京时间处理。缺少考勤记录时会保留未知状态。本连接只供本机使用。</p></div>
