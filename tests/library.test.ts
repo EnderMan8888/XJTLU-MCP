@@ -72,6 +72,37 @@ it('identifies which read operation failed and never retries a reservation submi
   await assert.rejects(libraryRequest(async()=>{calls++;throw new Error('offline')},'reserve/seat','synthetic-token',{}),{kind:'uncertain'})
   assert.equal(calls,1)
 })
+it('uses school eligibility and the current account for temporary leave and checkout',()=>{
+  const active={classKind:8,resvId:1,uuid:'fixture-reservation-a',appAccNo:321,resvStatus:64,endEarly:true,resvDevInfoList:[{classKind:8,devName:'DEMO-01'}]}
+  const result=parseLibraryReservations({code:0,data:[active,
+    {...active,resvId:2,uuid:'fixture-reservation-b',resvStatus:64|2048,tempLeaveEndTime:'2026-11-30 14:30:00'},
+    {...active,resvId:3,appAccNo:999},{...active,resvId:4,resvStatus:64|128},
+    {...active,resvId:5,uuid:'bad&uuid',endEarly:true,resvDevInfoList:[{classKind:1}]}
+  ]},321)
+  assert.deepEqual(result.records.map(row=>row.availableActions),[['temporary_leave','check_out'],['check_out'],[],[],[]])
+  assert.equal(result.records[1].returnBy,'2026-11-30 14:30')
+  assert.match(result.records[1].status,/暂离/)
+  assert.equal('uuid' in result.records[0],false)
+  assert.deepEqual(result.targets.map(x=>x.path),['seatOperation/tempLeave?resvId=1','reserve/endAhaed?uuid=fixture-reservation-a','reserve/endAhaed?uuid=fixture-reservation-b'])
+})
+
+it('sends official seat actions as authenticated POSTs and reports an unclear response',async()=>{
+  const paths=['seatOperation/tempLeave?resvId=23','reserve/endAhaed?uuid=fixture-reservation-a']
+  for(const path of paths){
+    let calls=0
+    await libraryRequest(async(url,init)=>{
+      calls++
+      assert.equal(url,`${LIBRARY_ORIGIN}/ic-web/${path}`)
+      assert.equal(init.method,'POST')
+      assert.equal(init.body,undefined)
+      return Response.json({code:0})
+    },path,'fixture-token')
+    assert.equal(calls,1)
+  }
+  await assert.rejects(libraryRequest(async()=>{assert.fail('missing token')},paths[0]),{kind:'validation'})
+  await assert.rejects(libraryRequest(async()=>{assert.fail('unexpected query')},paths[0]+'&extra=1','fixture-token'),{kind:'validation'})
+  await assert.rejects(libraryRequest(async()=>new Response(null,{status:204}),paths[1],'fixture-token'),{kind:'uncertain'})
+})
 it('keeps queries within one floor and ignores completed bookings when checking availability',()=>{
   const query={floorId:2,date:'2026-11-17',start:'12:00',end:'22:00'}
   const row={devId:1,roomId:2,devName:'DEMO-001',devProp:2,onlyView:false,openTimes:[{openStartTime:'08:00',openEndTime:'22:00'}],resvInfo:[{startTime:'12:00',endTime:'22:00',resvStatus:128}],resvRule:{ruleId:2,minResvTime:30,maxResvTime:840}}

@@ -396,8 +396,8 @@ it('authenticates and calls all workbook tools through the official client', asy
   t.after(() => client.close())
   const tools = await client.listTools()
   assert.deepEqual(tools.tools.map(tool => tool.name), [...MCP_TOOL_NAMES])
-  assert.equal(tools.tools.length, 21)
-  assert.deepEqual(tools.tools.filter(tool => !tool.annotations?.readOnlyHint).map(tool => tool.name), ['reserve_library_seat', 'download_lmc_file', 'upload_lmc_assignment', 'send_email'])
+  assert.equal(tools.tools.length, 22)
+  assert.deepEqual(tools.tools.filter(tool => !tool.annotations?.readOnlyHint).map(tool => tool.name), ['reserve_library_seat', 'operate_library_reservation', 'download_lmc_file', 'upload_lmc_assignment', 'send_email'])
   async function call(name: typeof MCP_TOOL_NAMES[number], args: Record<string, unknown> = {}) {
     const result = await client.callTool({ name, arguments: args })
     assert.equal(result.isError, false, name)
@@ -425,6 +425,15 @@ it('authenticates and calls all workbook tools through the official client', asy
   assert.equal((await call('reserve_library_seat', { requestId: pending.data.requestId })).data.booked, true)
   assert.equal(f.submissions(), 1)
   assert.equal((await call('get_library_reservations')).data.reservations[0].seat, 'DEMO-01')
+  f.sources.library.operateReservation = async (operation, date) => {
+    assert.equal(operation.id, 'demo-reservation')
+    assert.equal(date, '2026-11-17')
+    return operation.action === 'temporary_leave' ? { ok:true, message:'Fixture accepted' } : { ok:false, uncertain:true, message:'Fixture unconfirmed' }
+  }
+  assert.equal((await call('operate_library_reservation', { reservationId:'demo-reservation', action:'temporary_leave' })).data.performed, true)
+  const unconfirmed = await client.callTool({ name:'operate_library_reservation', arguments:{ reservationId:'demo-reservation', action:'check_out' } })
+  assert.equal(unconfirmed.isError,true)
+  assert.equal((unconfirmed.structuredContent as any)?.data?.performed,null)
   const notices = await call('get_lmc_notification', { from: '2026-11-17', to: '2026-11-17' })
   assert.equal(notices.data.hiddenSignInCount, 1)
   assert.equal(notices.data.notifications.length, 1)

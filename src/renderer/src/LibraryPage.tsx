@@ -1,6 +1,6 @@
 import {useEffect,useState} from 'react'
-import {schoolLoginAction} from '../../shared/ams'
-import type {BookingDraft,LibraryBridge,LibraryBookingResult,LibraryReservation,LibraryState,SeatSearch} from '../../shared/library'
+import { SchoolLoginActions } from './SchoolLoginActions'
+import { libraryReservationActionLabels, type BookingDraft, type LibraryBridge, type LibraryBookingResult, type LibraryReservation, type LibraryReservationAction, type LibraryState, type SeatSearch } from '../../shared/library'
 import {phases,updatedAt} from './presentation'
 import {libraryNowWindow} from '../../shared/library-time'
 import {beijingDate} from '../../shared/academic-calendar'
@@ -19,8 +19,9 @@ export function LibraryPage({state,api,autoRelogin,onAccount}:{state:LibraryStat
   const [draft,setDraft]=useState<BookingDraft|null>(null),[accepted,setAccepted]=useState(false),[captcha,setCaptcha]=useState(''),[captchaImage,setCaptchaImage]=useState('')
   const [agentRequestId,setAgentRequestId]=useState<string|null>(null)
   const [result,setResult]=useState<LibraryBookingResult|null>(null),[records,setRecords]=useState<LibraryReservation[]|null>(null)
+  const [reservationAction,setReservationAction]=useState<{record:LibraryReservation; action:LibraryReservationAction}|null>(null)
   useEffect(()=>{if(!floorId&&state.floors.length)setFloorId(state.floors.find(f=>f.campus==='SIP Campus')?.id??state.floors[0].id)},[floorId,state.floors])
-  useEffect(()=>{if(state.booking.phase!=='connected'){setRecords(null);setDraft(null)}},[state.booking.phase])
+  useEffect(()=>{if(state.booking.phase!=='connected'){setRecords(null);setDraft(null);setReservationAction(null)}},[state.booking.phase])
   useEffect(()=>{if(agentRequestId&&state.agentBooking?.id!==agentRequestId){setDraft(null);setAgentRequestId(null)}},[agentRequestId,state.agentBooking?.id])
   const run=async(operation:()=>Promise<void>):Promise<void>=>{setBusy(true);setError('');try{await operation()}catch(e){setError(errorMessage(e))}finally{setBusy(false)}}
   useEffect(()=>{if(!api)return;let live=true;void api.refresh().catch(()=>{if(live)setError('楼层列表读取失败，请点击“更新楼层”。')});return()=>{live=false}},[api])
@@ -32,13 +33,25 @@ export function LibraryPage({state,api,autoRelogin,onAccount}:{state:LibraryStat
   const ready=state.booking.phase==='connected'
   const canRead=ready || autoRelogin && state.booking.phase==='expired'
   const needsCredentials=state.booking.phase==='credentials-required'
-  const loginAction=schoolLoginAction(state.booking.phase)
   const connectAccount=():void=>{
     if(needsCredentials){onAccount();return}
-    void run(()=>loginAction?api.showLogin():api.connect())
+    void run(api.connect)
   }
-  const connectLabel=loginAction??(needsCredentials?'设置学校账号':ready?'重新连接':'连接学校账号')
+  const connectLabel=needsCredentials?'设置学校账号':ready?'重新连接':'连接学校账号'
   const loadRecords=():void=>{setView('records');void run(async()=>setRecords(await api.getReservations()))}
+  const confirmReservationAction=():void=>{
+    if(!reservationAction||!ready)return
+    const {record,action}=reservationAction
+    setReservationAction(null)
+    void run(async()=>{
+      const reply=await api.operateReservation(record.id,action)
+      setResult(reply)
+      if(reply.ok||reply.uncertain){
+        setRecords(null)
+        setRecords(await api.getReservations())
+      }
+    })
+  }
   const querySeats=():void=>{void run(async()=>{
     const window=automatic?libraryNowWindow():times
     if(!window)throw new Error('今天已无可预约到 22:00 的时段，请修改日期或时间。')
@@ -69,8 +82,10 @@ export function LibraryPage({state,api,autoRelogin,onAccount}:{state:LibraryStat
           <p>{state.booking.message}</p>
         </div>
         <div className="actions">
-          <button disabled={!api||busy||state.booking.phase==='authenticating'} onClick={connectAccount}>{connectLabel}</button>
-          <button className="primary" disabled={!api||busy} onClick={()=>setView('booking')}>选座预约 ↗</button>
+          <SchoolLoginActions phase={state.booking.phase} disabled={!api||busy} onManual={()=>void run(api.showLogin)} onRetry={()=>void run(api.connect)}>
+            <button disabled={!api||busy||state.booking.phase==='authenticating'} onClick={connectAccount}>{connectLabel}</button>
+            <button className="primary" disabled={!api||busy} onClick={()=>setView('booking')}>选座预约 ↗</button>
+          </SchoolLoginActions>
         </div>
       </div>
     </section>
@@ -98,7 +113,26 @@ export function LibraryPage({state,api,autoRelogin,onAccount}:{state:LibraryStat
       <section className="card library-seats"><div className="module-filters"><label className="seat-checkbox"><input type="checkbox" checked={onlyFree} onChange={e=>setOnlyFree(e.target.checked)}/>仅显示可预约</label><label className="course-search">座位号<input value={seatFilter} onChange={e=>setSeatFilter(e.target.value)} placeholder="查找座位号"/></label></div>{!matching?<div className="empty"><h3>等待所选时段的座位数据</h3><p>修改楼层或时间后，需重新查询。</p></div>:!seats.length?<div className="empty"><h3>没有匹配的座位</h3><p>可更换楼层、日期或时段。</p></div>:<div className="seat-grid">{seats.map(s=><button key={s.id} type="button" className={`seat-choice ${s.available?'available':'unavailable'} ${seatId===s.id?'selected':''}`} aria-pressed={seatId===s.id} disabled={busy} onClick={()=>setSeatId(s.id)}><strong>{s.name}</strong><span>{s.onlyView?'仅现场预约':s.available?'可预约':'该时段不可预约'}</span></button>)}</div>}<div className="schedule-footer"><span>可预约状态以提交时学校校验为准</span><span>上次更新时间：{updatedAt(state.seatsAt)}</span></div></section>
       {seat&&<section className="card booking-selection"><h2>已选 {seat.name}</h2><p>{times.date} · {times.start}–{times.end}</p><div className="booking-time-info"><span>开放：{seat.open.map(t=>`${t.start}–${t.end}`).join('；')||'未提供'}</span><span>已有占用：{seat.occupied.map(t=>`${t.start}–${t.end}`).join('；')||'无'}{seat.minMinutes?` · 最短 ${seat.minMinutes} 分钟`:''}{seat.maxMinutes?` · 最长 ${seat.maxMinutes} 分钟`:''}</span></div><div className="module-filters"><label>预约主题<input value={title} maxLength={100} onChange={e=>setTitle(e.target.value)} disabled={busy}/></label><label className="booking-memo">备注<input value={memo} maxLength={500} onChange={e=>setMemo(e.target.value)} disabled={busy}/></label><button className="primary" disabled={busy||!ready||!seat.available} onClick={()=>review()}>{busy?'正在核对…':'核对并预约'}</button></div></section>}
     </>}
-    {view==='records'&&<><div className="section-heading"><div><h2>我的预约</h2><span>今日记录 · 学校当前返回的预约状态</span></div><button className="text-button" disabled={busy||!canRead} onClick={loadRecords}>刷新记录</button></div><section className="card schedule">{records===null?<div className="empty"><h3>等待读取预约记录</h3></div>:!records.length?<div className="empty"><h3>学校当前未返回今日预约</h3></div>:<div className="table-scroll"><table><thead><tr><th>座位</th><th>开始</th><th>结束</th><th>学校状态</th></tr></thead><tbody>{records.map(r=><tr key={r.id}><td>{r.seat||'请打开学校原页核对'}</td><td>{r.begin}</td><td>{r.end}</td><td>{r.status||'—'}</td></tr>)}</tbody></table></div>}</section></>}
+    {view==='records'&&<>
+      <div className="section-heading"><div><h2>我的预约</h2><span>今日记录 · 学校当前返回的预约状态</span></div><button className="text-button" disabled={busy||!canRead} onClick={loadRecords}>刷新记录</button></div>
+      <section className="card schedule">{records===null?<div className="empty"><h3>等待读取预约记录</h3></div>:!records.length?<div className="empty"><h3>学校当前未返回今日预约</h3></div>:<div className="table-scroll">
+        <table><thead><tr><th>座位</th><th>开始</th><th>结束</th><th>学校状态</th><th>操作</th></tr></thead>
+          <tbody>{records.map(record=><tr key={record.id}>
+            <td>{record.seat||'请打开学校原页核对'}</td><td>{record.begin}</td><td>{record.end}</td>
+            <td>{record.status||'—'}{record.returnBy&&<small>请在 {record.returnBy} 前返回</small>}</td>
+            <td>{record.availableActions?.length ? <div className="actions library-record-actions">{record.availableActions.map(action=>
+              <button type="button" key={action} disabled={busy||!ready} onClick={()=>setReservationAction({record,action})}>{libraryReservationActionLabels[action]}</button>
+            )}</div> : '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}</section>
+    </>}
+    {reservationAction&&<div className="modal-backdrop"><section className="modal booking-modal" role="dialog" aria-modal="true" aria-labelledby="library-reservation-action" onKeyDown={event=>{if(event.key==='Escape')setReservationAction(null)}}>
+      <h2 id="library-reservation-action">确认{libraryReservationActionLabels[reservationAction.action]}</h2>
+      <p>{reservationAction.record.seat||'所选座位'} · {reservationAction.record.begin} 至 {reservationAction.record.end}</p>
+      <p>{reservationAction.action==='check_out'?'签退会结束这条座位预约。':'暂离成功后，请按学校显示的时间返回。'}</p>
+      <div className="actions"><button type="button" autoFocus onClick={()=>setReservationAction(null)}>取消</button><button type="button" className="primary" disabled={busy||!ready} onClick={confirmReservationAction}>确认{libraryReservationActionLabels[reservationAction.action]}</button></div>
+    </section></div>}
     <footer className="page-footer"><p>学校账号由首页统一管理，预约请求只在你确认后提交。</p><button className="text-button" disabled={busy} onClick={()=>void run(()=>api.openSource())}>打开学校预约原页 ↗</button></footer>
     {draft&&<div className="modal-backdrop"><section className="modal booking-modal" role="dialog" aria-modal="true" aria-labelledby="booking-review"><h2 id="booking-review">确认本次座位预约</h2><div className="booking-review"><strong>{draft.floor} · {draft.seat}</strong><p>{draft.date} · {draft.startMode==='now'?`现在起（约 ${draft.start}）`:draft.start}–{draft.end}</p>{draft.title&&<p>主题：{draft.title}</p>}{draft.memo&&<p>备注：{draft.memo}</p>}</div>{draft.requiresNotice&&<><h3>学校预约须知</h3><div className="booking-notice">{draft.notice}</div><label className="seat-checkbox"><input type="checkbox" checked={accepted} disabled={busy} onChange={e=>setAccepted(e.target.checked)}/>我已阅读并同意本次预约须知</label></>}{draft.captchaMode==='1'&&<div className="booking-captcha">{captchaImage&&<img src={captchaImage} alt="学校预约验证码"/>}<button disabled={busy} onClick={()=>void run(async()=>setCaptchaImage(await api.getCaptcha()))}>更换验证码</button><label>验证码<input value={captcha} onChange={e=>setCaptcha(e.target.value)} autoComplete="off"/></label></div>}{draft.captchaMode==='2'&&<p>学校要求滑块验证，确认后会打开官方窗口供你继续。</p>}{draft.startMode==='now'&&<p>即时预约的开始时间会在提交时按当前时间更新，结束时间为 22:00。</p>}<p className="muted">确认有效期两分钟。提交时会再次校验座位状态。</p><div className="actions"><button disabled={busy} onClick={dismissDraft}>{agentRequestId?'取消请求':'返回修改'}</button><button className="primary" disabled={busy||(draft.requiresNotice&&!accepted)||(draft.captchaMode==='1'&&!captcha.trim())} onClick={()=>submitDraft(draft)}>{busy?'正在提交，请等待…':draft.captchaMode==='2'?'继续学校验证':'确认提交预约'}</button></div></section></div>}
   </>

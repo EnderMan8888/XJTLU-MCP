@@ -11,6 +11,10 @@ export const AMS_TERMS = `${AMS_ORIGIN}/xjtlu/xjtlu-base-academic-year-semester/
 
 export type ConnectionPhase = 'idle' | 'authenticating' | 'loading' | 'connected' | 'verification-required' | 'manual-login-required' | 'credentials-required' | 'expired' | 'error'
 
+export function canRetrySchoolLogin(phase: ConnectionPhase): boolean {
+  return phase === 'manual-login-required' || phase === 'expired' || phase === 'error'
+}
+
 export function schoolLoginAction(phase: ConnectionPhase): '完成验证' | '手动登录' | null {
   if (phase === 'verification-required') return '完成验证'
   if (phase === 'manual-login-required') return '手动登录'

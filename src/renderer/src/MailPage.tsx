@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { schoolLoginAction } from '../../shared/ams'
 import { mailDate, type MailAddress, type MailArchiveState, type MailBridge, type MailFolder, type MailHistory, type MailListPage, type MailMessage, type MailState, type MailSummary } from '../../shared/mail'
 import { MailBody } from './MailBody'
 import { phases, updatedAt } from './presentation'
+import { SchoolLoginActions } from './SchoolLoginActions'
 import './mail.css'
 
 const folders: Record<MailFolder, string> = { inbox: '收件箱', sentitems: '已发送' }
@@ -46,7 +46,6 @@ export function MailPage({ state, api }: { state: MailState; api?: MailBridge })
 
   const connected = state.phase === 'connected'
   const connecting = state.phase === 'authenticating' || state.phase === 'loading'
-  const manualAction = schoolLoginAction(state.phase) ?? (state.phase === 'error' || state.phase === 'expired' ? '手动登录' : null)
   const showMailbox = api && (connected || state.phase === 'error')
   return <>
     <div className="heading">
@@ -65,10 +64,11 @@ export function MailPage({ state, api }: { state: MailState; api?: MailBridge })
           <p>{state.message}</p>
         </div>
         <div className="actions">
-          {manualAction && <button type="button" disabled={!api || busy} onClick={() => void run(() => api!.open('manual'))}>{manualAction}</button>}
-          {connected
-            ? <button type="button" className="primary" disabled={busy || listPending} onClick={() => setRefresh(current => current + 1)}>{listPending ? '正在读取…' : '刷新邮件'}</button>
-            : <button type="button" className="primary" disabled={!api || busy || connecting} onClick={() => void run(() => api!.open('campus'))}>{connecting ? '正在连接…' : manualAction ? '自动重试' : '连接西浦邮箱'}</button>}
+          <SchoolLoginActions phase={state.phase} disabled={!api || busy} onManual={() => void run(() => api!.open('manual'))} onRetry={() => void run(() => api!.open('campus'))}>
+            {connected
+              ? <button type="button" className="primary" disabled={busy || listPending} onClick={() => setRefresh(current => current + 1)}>{listPending ? '正在读取…' : '刷新邮件'}</button>
+              : <button type="button" className="primary" disabled={!api || busy || connecting} onClick={() => void run(() => api!.open('campus'))}>{connecting ? '正在连接…' : '连接西浦邮箱'}</button>}
+          </SchoolLoginActions>
         </div>
       </div>
       <div className="connection-bottom"><span>◈ 首页统一管理账号</span><span>◈ 邮件来自学校邮箱</span></div>

@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { schoolLoginAction } from '../../shared/ams'
 import type { EbridgeBridge, EbridgeExam, EbridgeState, EbridgeView } from '../../shared/ebridge'
 import { phases, updatedAt } from './presentation'
 import { EbridgeGradesPage } from './EbridgeGradesPage'
+import { SchoolLoginActions } from './SchoolLoginActions'
 const weekdays: Record<string,string> = {MON:'星期一',TUE:'星期二',WED:'星期三',THU:'星期四',FRI:'星期五',SAT:'星期六',SUN:'星期日'}
 const dayLabel = (day: string): string => weekdays[day.slice(0,3).toUpperCase()] || day
 const views: {key:EbridgeView; label:string; heading:string; source:string}[] = [
@@ -20,7 +20,6 @@ export function EbridgePage({state, api, action, run, autoRelogin, onAccount}: {
   const [semester, setSemester] = useState('')
   const [confirm, setConfirm] = useState(false)
   const busy = action || state.phase === 'authenticating' || state.phase === 'loading' || state.grades.loading
-  const loginAction = schoolLoginAction(state.phase)
   const canReadGrades = state.phase === 'connected' || autoRelogin && state.phase === 'expired'
   const query = search.trim().toLowerCase()
   const semesters = [...new Set(state.courses.map(c => c.semester).filter(Boolean))]
@@ -35,7 +34,12 @@ export function EbridgePage({state, api, action, run, autoRelogin, onAccount}: {
   const current = views.find(v => v.key === view)!
   return <>
     <div className="heading"><div><div className="eyebrow">EBRIDGE · ACADEMIC INFORMATION</div><h1>课程、课表、考试与成绩</h1><p>从 eBridge 读取教务信息，使用首页统一保存的学校账号。</p></div><div className="ams-icon">eB</div></div>
-    <section className="connection card"><div className="connection-top"><div><span className={`status status-${state.phase}`}><span />{phases[state.phase]}</span><h2>eBridge 连接</h2><p>{state.message}</p></div><div className="actions"><button disabled={!api || busy} onClick={() => state.phase === 'credentials-required' ? onAccount() : void run(() => loginAction ? api.showLogin() : api.connect())}>{loginAction ?? (state.phase === 'credentials-required' ? '设置学校账号' : '连接 eBridge')}</button><button className="primary" disabled={!api || busy || state.phase === 'manual-login-required'} onClick={() => void run(() => view === 'grades' && canReadGrades ? api.loadGrades() : api.refresh())}>{busy ? '正在读取…' : view === 'grades' ? '查询 / 刷新成绩' : '刷新教务信息'}</button></div></div><div className="connection-bottom"><span>◈ 首页统一管理账号</span><span>◈ 学校原始教务信息与成绩</span></div></section>
+    <section className="connection card"><div className="connection-top"><div><span className={`status status-${state.phase}`}><span />{phases[state.phase]}</span><h2>eBridge 连接</h2><p>{state.message}</p></div><div className="actions">
+      <SchoolLoginActions phase={state.phase} disabled={!api || busy} onManual={() => void run(api.showLogin)} onRetry={() => void run(api.connect)}>
+        <button disabled={!api || busy} onClick={() => state.phase === 'credentials-required' ? onAccount() : void run(api.connect)}>{state.phase === 'credentials-required' ? '设置学校账号' : '连接 eBridge'}</button>
+        <button className="primary" disabled={!api || busy} onClick={() => void run(() => view === 'grades' && canReadGrades ? api.loadGrades() : api.refresh())}>{busy ? '正在读取…' : view === 'grades' ? '查询 / 刷新成绩' : '刷新教务信息'}</button>
+      </SchoolLoginActions>
+    </div></div><div className="connection-bottom"><span>◈ 首页统一管理账号</span><span>◈ 学校原始教务信息与成绩</span></div></section>
     <section className="card ebridge-cache-setting" aria-labelledby="ebridge-cache-title">
       <label id="ebridge-cache-title">
         <input type="checkbox" checked={state.localCache.enabled} disabled={!api || action} aria-describedby="ebridge-cache-description" onChange={event => {

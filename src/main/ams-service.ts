@@ -2,7 +2,7 @@ import { BrowserWindow, session, type Session } from 'electron'
 import { AmsError, fetchTimetable } from '../providers/ams'
 import { academicTermSchema, fetchModuleSnapshot, fetchTermOptions } from '../providers/ams-modules'
 import { fetchModuleRecords, moduleAttendanceQuerySchema } from '../providers/ams-module-records'
-import { AMS_ENTRY, AMS_MODULE_SOURCE, AMS_ORIGIN, AMS_SOURCE, initialState, schoolLoginAction, type AmsState } from '../shared/ams'
+import { AMS_ENTRY, AMS_MODULE_SOURCE, AMS_ORIGIN, AMS_SOURCE, canRetrySchoolLogin, initialState, schoolLoginAction, type AmsState } from '../shared/ams'
 import type { AcademicTerm, ModuleAttendanceSnapshot } from '../shared/modules'
 import { amsRelativeDays } from '../shared/module-attendance'
 import { ebridgeTimetableForDate } from '../shared/ebridge-timetable'
@@ -122,7 +122,8 @@ export class AmsService implements AccountConsumer {
     })
   }
 
-  async openLogin(): Promise<void> {
+  async openLogin(userInitiated = false): Promise<void> {
+    if (userInitiated && canRetrySchoolLogin(this.state.phase)) return this.reconnect()
     if (this.state.phase === 'manual-login-required') return
     if (this.state.phase === 'verification-required') { await this.showLogin(); return }
     if (this.authenticating && this.login && !this.login.isDestroyed()) return
@@ -133,7 +134,7 @@ export class AmsService implements AccountConsumer {
 
   async showLogin(): Promise<void> {
     const win = this.login
-    if (this.state.phase === 'manual-login-required') {
+    if (canRetrySchoolLogin(this.state.phase)) {
       if (!win || win.isDestroyed() || (!this.watch && (win.webContents.isLoadingMainFrame() || !isAuthenticationOrigin(win.webContents.getURL())))) {
         this.beginLogin(true, AMS_ENTRY, true)
         return
@@ -142,7 +143,7 @@ export class AmsService implements AccountConsumer {
       this.explicitWindow = true
       this.authenticating = true
       this.watch ??= setInterval(() => void this.tickAuthentication(), 700)
-      this.update({ message: SCHOOL_MANUAL_LOGIN_MESSAGE })
+      this.update({ phase: 'manual-login-required', message: SCHOOL_MANUAL_LOGIN_MESSAGE })
     }
     if (win && !win.isDestroyed()) showSchoolLoginWindow(win)
     else this.beginLogin(true)

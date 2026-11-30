@@ -1,7 +1,7 @@
 import {BrowserWindow,dialog,session,shell} from 'electron'
 import {setTimeout as delay} from 'node:timers/promises'
 import {LIBRARY_HOME,LIBRARY_ORIGIN,type LibraryFloor} from '../shared/library'
-import {schoolLoginAction,type ConnectionPhase} from '../shared/ams'
+import {canRetrySchoolLogin,schoolLoginAction,type ConnectionPhase} from '../shared/ams'
 import type {AccountService} from '../services/account-service'
 import {isLibraryLoginNavigation,libraryNavigationLabel} from '../security/library-navigation'
 import {buildAutomaticLoginScript,buildLoginInspectionScript,isAuthenticationOrigin,isCredentialPage,SCHOOL_VERIFICATION_MESSAGE} from '../security/login-policy'
@@ -32,7 +32,8 @@ export class LibraryLogin {
   private stop():void{if(this.timer)clearInterval(this.timer);this.timer=null}
   private valid(g:number,win:BrowserWindow):boolean{return g===this.generation&&this.win===win&&!win.isDestroyed()}
   read():LibraryAuth|null{return this.auth?{...this.auth}:null}
-  async connect():Promise<void>{
+  async connect(userInitiated=false):Promise<void>{
+    if(userInitiated&&canRetrySchoolLogin(this.phase)){this.startLogin('background');return}
     if(this.phase==='manual-login-required')return
     if(this.timer){if(this.phase==='verification-required')this.show();return}
     this.startLogin('background')
@@ -162,7 +163,7 @@ export class LibraryLogin {
   }
   show():void{showSchoolLoginWindow(this.win)}
   async showLogin():Promise<void>{
-    if(this.phase==='manual-login-required'){
+    if(canRetrySchoolLogin(this.phase)){
       const win=this.win
       if(!win||win.isDestroyed()||(!this.timer&&(win.webContents.isLoadingMainFrame()||!isAuthenticationOrigin(win.webContents.getURL())))){
         this.startLogin('manual')

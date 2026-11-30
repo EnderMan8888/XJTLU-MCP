@@ -18,7 +18,10 @@ export interface AgentBooking {
   expiresAt:string
   message:string
 }
-export interface LibraryReservation { id:string; seat:string; begin:string; end:string; status:string }
+export const LIBRARY_RESERVATION_ACTIONS = ['temporary_leave', 'check_out'] as const
+export type LibraryReservationAction = typeof LIBRARY_RESERVATION_ACTIONS[number]
+export const libraryReservationActionLabels: Record<LibraryReservationAction, string> = { temporary_leave: '暂离', check_out: '签退' }
+export interface LibraryReservation { id:string; seat:string; begin:string; end:string; status:string; availableActions?:LibraryReservationAction[]; returnBy?:string }
 export interface LibraryState {
   phase:'idle'|'loading'|'ready'|'error'
   message:string
@@ -45,6 +48,7 @@ export interface LibraryBridge {
   cancelAgentBooking(id:string):Promise<void>
   getCaptcha():Promise<string>
   getReservations():Promise<LibraryReservation[]>
+  operateReservation(id:string, action:LibraryReservationAction):Promise<LibraryBookingResult>
   openSource():Promise<void>
   onState(listener:(state:LibraryState)=>void):()=>void
 }

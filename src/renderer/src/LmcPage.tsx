@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { schoolLoginAction } from '../../shared/ams'
 import { isSignInNotice, LMC_SUBMISSION_TYPES, type LmcBridge, type LmcDownload, type LmcNotification, type LmcState } from '../../shared/lmc'
 import { phases, updatedAt } from './presentation'
 import { notificationContent } from './lmc-notifications'
 import { ActivityResult, CourseGrades } from './LmcGrades'
+import { SchoolLoginActions } from './SchoolLoginActions'
 
 const activityLabels: Record<string, string> = { resource: '文件', folder: '文件夹', assign: '作业', forum: '讨论 / 公告', quiz: '测验', workshop: '互评', page: '页面', url: '外部链接', lti: '教学工具', checklist: '清单', bigbluebuttonbn: '在线课堂', moodleoverflow: '问答' }
 const bytes = (value: number): string => value >= 1_048_576 ? `${(value / 1_048_576).toFixed(1)} MB` : value >= 1024 ? `${(value / 1024).toFixed(0)} KB` : `${value} B`
@@ -14,7 +14,6 @@ const courseSortKey = 'xjtlu.lmc.courseSort'
 const courseNameOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 
 export function LmcPage({ state, api, autoRelogin, onAccount }: { state: LmcState; api: LmcBridge | undefined; autoRelogin: boolean; onAccount: () => void }): React.JSX.Element {
-  const loginAction = schoolLoginAction(state.phase)
   const [view, setView] = useState<'courses' | 'notifications'>('courses')
   const [courseView, setCourseView] = useState<'materials' | 'grades'>('materials')
   const [expandedResult, setExpandedResult] = useState<string | null>(null)
@@ -71,7 +70,12 @@ export function LmcPage({ state, api, autoRelogin, onAccount }: { state: LmcStat
   }
   return <>
     <div className="heading"><div><div className="eyebrow">LEARNING MALL CORE</div><h1>课程资料与通知</h1><p>查看课程资料、成绩和通知，下载学校提供的原文件。</p></div><div className="ams-icon lmc-icon">LM</div></div>
-    <section className="connection card"><div className="connection-top"><div><span className={`status status-${state.phase}`}><span />{phases[state.phase]}</span><h2>LMC 连接</h2><p>{state.message}</p></div><div className="actions"><button disabled={disabled} onClick={() => { if (!api) return; if (state.phase === 'credentials-required') onAccount(); else void run(() => loginAction ? api.showLogin() : api.connect()) }}>{loginAction ?? (state.phase === 'credentials-required' ? '设置学校账号' : connected ? '更新连接' : '连接 LMC')}</button><button className="primary" disabled={disabled || !canRead} onClick={() => { if (api) void run(() => api.refresh()) }}>{connecting ? '正在读取…' : '刷新课程与通知'}</button></div></div><div className="connection-bottom"><span>◈ 复用首页学校账号</span><span>◈ 文件直接下载，不提取文档内容</span></div></section>
+    <section className="connection card"><div className="connection-top"><div><span className={`status status-${state.phase}`}><span />{phases[state.phase]}</span><h2>LMC 连接</h2><p>{state.message}</p></div><div className="actions">
+      <SchoolLoginActions phase={state.phase} disabled={disabled} onManual={() => { if (api) void run(api.showLogin) }} onRetry={() => { if (api) void run(api.connect) }}>
+        <button disabled={disabled} onClick={() => { if (state.phase === 'credentials-required') onAccount(); else if (api) void run(api.connect) }}>{state.phase === 'credentials-required' ? '设置学校账号' : connected ? '更新连接' : '连接 LMC'}</button>
+        <button className="primary" disabled={disabled || !canRead} onClick={() => { if (api) void run(api.refresh) }}>{connecting ? '正在读取…' : '刷新课程与通知'}</button>
+      </SchoolLoginActions>
+    </div></div><div className="connection-bottom"><span>◈ 复用首页学校账号</span><span>◈ 文件直接下载，不提取文档内容</span></div></section>
     {error && <div className="notice error" role="alert">{error}</div>}
     <div className="view-tabs" role="group" aria-label="Learning Mall 视图"><button className={view === 'courses' ? 'active' : ''} aria-pressed={view === 'courses'} onClick={() => setView('courses')}>课程与资料</button><button className={view === 'notifications' ? 'active' : ''} aria-pressed={view === 'notifications'} onClick={() => setView('notifications')}>Notification{state.unreadCount !== null ? ` · ${state.unreadCount} 条未读` : ''}</button></div>
     {view === 'courses' && <>

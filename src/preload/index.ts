@@ -120,6 +120,7 @@ const bridge: CampusBridge = { mail: {
   cancelAgentBooking: id => ipcRenderer.invoke('library:agent-cancel',id),
   getCaptcha: () => ipcRenderer.invoke('library:captcha'),
   getReservations: () => ipcRenderer.invoke('library:reservations'),
+  operateReservation: (id, action) => ipcRenderer.invoke('library:operate-reservation', { id, action }),
   openSource: () => ipcRenderer.invoke('library:open-source'),
   onState(listener) {
     const callback=(_event:Electron.IpcRendererEvent,state:LibraryState):void=>listener(state)

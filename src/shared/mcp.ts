@@ -39,6 +39,7 @@ export const MCP_TOOLS = {
   get_library_seats: '指定楼层和时段的座位可用状态',
   reserve_library_seat: '发起座位预约，由你确认后提交',
   get_library_reservations: '指定日期的个人座位预约',
+  operate_library_reservation: '处理个人座位预约的暂离或签退',
   get_lmc_notification: '近四个月的 LMC 通知与公告附件',
   list_lmc_modules: 'LMC 当前可见的课程列表',
   get_module_contents: '课程目录、活动类型和文件夹内的文件',

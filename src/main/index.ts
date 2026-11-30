@@ -164,7 +164,7 @@ else {
       const phase = connections[service].phase()
       if (phase === 'loading' || phase === 'authenticating') throw new Error('学校连接正在恢复，请稍后重试。')
       if (phase === 'verification-required') throw new Error('请在学校窗口完成验证后重试。')
-      if (phase === 'manual-login-required') throw new Error('请点击手动登录，在学校窗口登录后重试。')
+      if (phase === 'manual-login-required') throw new Error('请在桌面应用选择「手动登录」或「自动重试」。')
       throw new Error('请连接学校账号后重试。')
     }
     async function readSchool<T>(service: SchoolService, read: () => Promise<T>, afterReconnect = read): Promise<T> {
@@ -252,7 +252,7 @@ else {
       'mail:clear-archive': () => mail.clearArchive(),
       'mail:disconnect': () => mail.disconnect(),
       'mail:set-send-enabled': (value: unknown) => mail.setSendEnabled(z.boolean().parse(value)),
-      'lmc:connect': () => lmc.connect(),
+      'lmc:connect': () => lmc.connect(true),
       'lmc:refresh': () => refreshSchool('lmc', () => lmc.refresh(), () => lmc.refresh()),
       'lmc:show-login': () => lmc.showLogin(),
       'lmc:disconnect': () => lmc.disconnect(),
@@ -308,7 +308,7 @@ else {
       'mcp:set-enabled': (value: unknown) => { if (typeof value !== 'boolean') throw new Error('Unsupported setting'); return mcp.setEnabled(value) },
       'mcp:rotate-key': () => mcp.rotateKey(),
       'ams:get-state': () => ams.getState(),
-      'ams:open-login': () => ams.openLogin(),
+      'ams:open-login': () => ams.openLogin(true),
       'ams:refresh': () => refreshSchool('ams', () => ams.refresh(true, false), () => ams.refresh()),
       'ams:clear-session': () => ams.clearSession(),
       'ams:open-source': () => ams.openSource(),
@@ -318,7 +318,7 @@ else {
       'ams:set-term': (value: unknown) => ams.setTerm(value),
       'ams:load-schedule-attendance': (value: unknown) => readSchool('ams', () => ams.loadScheduleAttendance(value, ebridge.getState())),
       'ebridge:get-state': () => ebridge.getState(),
-      'ebridge:connect': () => ebridge.connect(),
+      'ebridge:connect': () => ebridge.connect(true),
       'ebridge:refresh': () => refreshSchool('ebridge', () => ebridge.refresh(false), () => ebridge.refresh()),
       'ebridge:local-cache': (value: unknown) => ebridge.setLocalCache(z.boolean().parse(value)),
       'ebridge:grades': () => readSchool('ebridge', () => ebridge.loadGrades()),
@@ -328,7 +328,7 @@ else {
       'ebridge:disconnect': () => ebridge.disconnect(),
       'library:get-state': () => library.getState(),
       'library:refresh': () => library.refresh(),
-      'library:connect': () => library.connect(),
+      'library:connect': () => library.connect(true),
       'library:show-login': () => library.showLogin(),
       'library:search': (value: unknown) => readSchool('library', () => library.searchSeats(value)),
       'library:prepare': (value:unknown) => library.prepareBooking(value),
@@ -341,6 +341,7 @@ else {
       },
       'library:captcha': () => library.getCaptcha(),
       'library:reservations': () => readSchool('library', () => library.getReservations()),
+      'library:operate-reservation': (input: unknown) => library.operateReservation(input),
       'library:open-source': () => library.openSource(),
       'account:get-status': () => account.status(),
       'account:save': (value: unknown) => credentialAction(() => account.save(value)),

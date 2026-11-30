@@ -2,6 +2,7 @@ import { app, BrowserWindow, session, shell, type DownloadItem, type WebContents
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { canRetrySchoolLogin } from '../shared/ams'
 import { z } from 'zod'
 import type { AccountConsumer, AccountService } from '../services/account-service'
 import type { CredentialStatus } from '../shared/credentials'
@@ -62,6 +63,7 @@ export class LmcService implements AccountConsumer {
     this.publish(this.getState())
   }
   setSubmitEnabled(enabled: boolean): void {
+    if (enabled) this.requireWindow()
     this.update({ submitEnabled: enabled })
   }
   private valid(g: number, win: BrowserWindow): boolean { return !this.disposed && this.generation === g && this.win === win && !win.isDestroyed() }
@@ -91,7 +93,8 @@ export class LmcService implements AccountConsumer {
     this.pending.set(key, task); this.tail = task
     return task
   }
-  async connect(): Promise<void> {
+  async connect(userInitiated = false): Promise<void> {
+    if (userInitiated && canRetrySchoolLogin(this.state.phase)) { this.startLogin(false); return }
     if (this.state.phase === 'manual-login-required') return
     if (this.state.phase === 'verification-required' && this.win && !this.win.isDestroyed()) { await this.showLogin(); return }
     if (this.watch || this.pending.size) return
@@ -666,7 +669,7 @@ export class LmcService implements AccountConsumer {
   }
 
   async showLogin(): Promise<void> {
-    if (this.state.phase === 'manual-login-required') {
+    if (canRetrySchoolLogin(this.state.phase)) {
       const win = this.win
       if (!win || win.isDestroyed() || (!this.watch && (win.webContents.isLoadingMainFrame() || !isAuthenticationOrigin(win.webContents.getURL())))) {
         this.startLogin(true)
@@ -675,7 +678,7 @@ export class LmcService implements AccountConsumer {
       const g = this.generation
       this.manual = true
       this.watch ??= setInterval(() => void this.tick(g, win), 750)
-      this.update({ message: SCHOOL_MANUAL_LOGIN_MESSAGE })
+      this.update({ phase: 'manual-login-required', message: SCHOOL_MANUAL_LOGIN_MESSAGE })
     } else if (!this.win || this.win.isDestroyed()) await this.connect()
     showSchoolLoginWindow(this.win)
   }

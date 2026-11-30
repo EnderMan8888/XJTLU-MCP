@@ -1,6 +1,6 @@
 import type { AmsState, ConnectionPhase } from '../shared/ams.ts'
 import type { EbridgeState } from '../shared/ebridge.ts'
-import type { AgentBooking, LibraryReservation, LibrarySeat, LibraryState, SeatSearch, SeatSelection } from '../shared/library.ts'
+import type { AgentBooking, LibraryBookingResult, LibraryReservation, LibraryReservationAction, LibrarySeat, LibraryState, SeatSearch, SeatSelection } from '../shared/library.ts'
 import type { ModuleAttendanceSnapshot } from '../shared/modules.ts'
 import { isSignInNotice, LmcAssignmentDeclarationError, LMC_SUBMISSION_TYPES, type LmcAssignmentUpload, type LmcNotificationAttachment, type LmcNotificationRange, type LmcState } from '../shared/lmc.ts'
 import { academicTermOn, beijingDate } from '../shared/academic-calendar.ts'
@@ -22,6 +22,7 @@ export interface CampusSources {
     refresh(): Promise<void>
     readSeats(query: SeatSearch): Promise<{ query: SeatSearch; seats: LibrarySeat[]; fetchedAt: string }>
     getReservations(date: string): Promise<LibraryReservation[]>
+    operateReservation?(input: { id: string; action: LibraryReservationAction }, date: string): Promise<LibraryBookingResult>
     agentBookings: { get(id: string): AgentBooking | undefined; request(selection: SeatSelection, seat: string): AgentBooking | null }
   }
   lmc?: {
@@ -141,7 +142,7 @@ export class CampusQueries {
   private loginNeeded(source: string, phase: ConnectionPhase, fallback: string): QueryResult {
     const message = phase === 'authenticating' || phase === 'loading' ? '学校连接正在恢复，请稍后重试。'
       : phase === 'verification-required' ? '请在桌面应用的学校窗口完成验证后重试。'
-      : phase === 'manual-login-required' ? '请在桌面应用点击“手动登录”，登录后重试。' : fallback
+      : phase === 'manual-login-required' ? '请在桌面应用选择「手动登录」或「自动重试」。' : fallback
     return this.unavailable(source, phase, message, 'not_connected')
   }
 
@@ -167,7 +168,7 @@ export class CampusQueries {
       phase, connected: phase === 'connected',
       needsLogin: ['credentials-required', 'expired', 'verification-required', 'manual-login-required', 'idle'].includes(phase) ? true : phase === 'connected' ? false : null,
       needsVerification: phase === 'verification-required',
-      action: phase === 'connected' ? null : phase === 'verification-required' ? '在桌面应用的学校窗口完成验证。' : phase === 'manual-login-required' ? '在桌面应用点击“手动登录”，并在学校窗口完成登录。' : phase === 'credentials-required' ? '在桌面应用首页设置学校账号。' : '在桌面应用检查或连接此服务。'
+      action: phase === 'connected' ? null : phase === 'verification-required' ? '在桌面应用的学校窗口完成验证。' : phase === 'manual-login-required' ? '在桌面应用选择「手动登录」或「自动重试」。' : phase === 'credentials-required' ? '在桌面应用首页设置学校账号。' : '在桌面应用检查或连接此服务。'
     })
     return this.result('campus', 'connected', new Date(this.now()).toISOString(), null, {
       checkedAt: new Date(this.now()).toISOString(),
@@ -458,6 +459,22 @@ export class CampusQueries {
         if (!reservations) return this.loginNeeded('Seatbookings', current, '请先在桌面应用连接图书馆账号。')
         return this.result('Seatbookings', current, new Date(this.now()).toISOString(), null, { date, reservations })
       } catch (error) { return this.libraryFailure(error) }
+    })
+  }
+
+  operateLibraryReservation(input: { reservationId: string; action: LibraryReservationAction; date?: string }): Promise<QueryResult> {
+    return this.guarded(async () => {
+      const service = this.sources.library, source = 'Seatbookings', date = this.date(input.date)
+      const phase = this.phase('library')
+      if (!date) return this.unavailable(source, phase, '预约日期无效。', 'invalid_date')
+      if (!service.operateReservation) return this.unavailable(source, phase, '图书馆暂离和签退尚未启用。')
+      if (phase !== 'connected' && !await this.relogin?.ensureConnected('library')) {
+        return this.loginNeeded(source, this.phase('library'), '请先在桌面应用连接图书馆账号。')
+      }
+      const attempt = await service.operateReservation({ id: input.reservationId, action: input.action }, date)
+      const data = { date, reservationId: input.reservationId, action: input.action, performed: attempt.uncertain ? null : attempt.ok }
+      return this.result(source, this.phase('library'), new Date(this.now()).toISOString(), attempt.ok ? null : attempt.message, data,
+        attempt.ok ? null : attempt.uncertain ? 'reservation_action_unconfirmed' : 'reservation_action_failed')
     })
   }
 

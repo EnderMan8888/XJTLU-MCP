@@ -51,11 +51,7 @@ export function App(): React.JSX.Element {
     const stopLmc = api.lmc.onState(state => { if (live) setLmc(state) })
     const stopMail = api.mail.onState(state => { if (live) setMail(state) })
     void api.mail.getState().then(state => { if (live) setMail(state) }).catch(() => { if (live) setError('无法读取邮箱状态。') })
-    void api.lmc.getState().then(state => {
-      if (!live) return
-      setLmc(state)
-      if (!state.submitEnabled && !lmcSubmitConsent.current?.open) lmcSubmitConsent.current?.showModal()
-    }).catch(() => { if (live) setError('无法读取 LMC 状态。') })
+    void api.lmc.getState().then(state => { if (live) setLmc(state) }).catch(() => { if (live) setError('无法读取 LMC 状态。') })
     void api.library.getState().then(state=>{if(live)setLibrary(state)}).catch(()=>{if(live)setError('无法读取图书馆状态。')})
     void api.ebridge.getState().then((state) => { if (live) setEbridge(state) }).catch(() => { if (live) setError('无法读取 eBridge 状态。') })
     void api.ams.getState().then((state) => { if (live) setAms(state) }).catch(() => { if (live) setError('无法读取 AMS 状态。') })
@@ -79,10 +75,10 @@ export function App(): React.JSX.Element {
   }
   const modules = ams.moduleSnapshot
   const schoolConnections = [
-    { page: 'ams', name: 'AMS', state: ams, showLogin: api?.ams.showLogin },
-    { page: 'ebridge', name: 'eBridge', state: ebridge, showLogin: api?.ebridge.showLogin },
-    { page: 'library', name: '图书馆', state: library.booking, showLogin: api?.library.showLogin },
-    { page: 'lmc', name: 'LMC', state: lmc, showLogin: api?.lmc.showLogin }
+    { page: 'ams', name: 'AMS', state: ams, showLogin: api?.ams.showLogin, retry: api?.ams.openLogin },
+    { page: 'ebridge', name: 'eBridge', state: ebridge, showLogin: api?.ebridge.showLogin, retry: api?.ebridge.connect },
+    { page: 'library', name: '图书馆', state: library.booking, showLogin: api?.library.showLogin, retry: api?.library.connect },
+    { page: 'lmc', name: 'LMC', state: lmc, showLogin: api?.lmc.showLogin, retry: api?.lmc.connect }
   ] as const
 
   return <div className="shell">
@@ -99,13 +95,16 @@ export function App(): React.JSX.Element {
       <header className="topbar"><span>校园工作台 <span className="separator">/</span><strong>{labels[page]}</strong></span></header>
       <div className="page-scroll" ref={pageScroll}>
       <div className="content">
-        {schoolConnections.map(({ page: modulePage, name, state, showLogin }) => {
+        {schoolConnections.map(({ page: modulePage, name, state, showLogin, retry }) => {
           const label = schoolLoginAction(state.phase)
           const needsVerification = state.phase === 'verification-required'
           if (!label || !needsVerification && page !== 'home') return null
           return <div key={modulePage} className="attention-banner" role="status">
             <div><strong>{name} {needsVerification ? '需要学校验证' : '需要手动登录'}</strong><p>{state.message}</p></div>
-            <button className="primary" disabled={!showLogin || action} onClick={() => { if (showLogin) void run(showLogin) }}>{needsVerification ? '打开学校验证窗口' : label}</button>
+            <div className="actions">
+              <button className={needsVerification ? 'primary' : undefined} disabled={!showLogin || action} onClick={() => { if (showLogin) void run(showLogin) }}>{needsVerification ? '打开学校验证窗口' : label}</button>
+              {!needsVerification && <button className="primary" disabled={!retry || action} onClick={() => { if (retry) void run(retry) }}>自动重试</button>}
+            </div>
           </div>
         })}
         {page!=='library'&&library.agentBooking?.phase==='pending'&&<div className="attention-banner" role="status"><div><strong>Agent 请求图书馆预约</strong><p>请查看座位和时段，再决定是否提交。</p></div><button className="primary" onClick={()=>navigate('library')}>查看预约请求</button></div>}
@@ -123,7 +122,7 @@ export function App(): React.JSX.Element {
             <button type="button" className="feature-card card" onClick={() => navigate('lmc')}><span className="feature-icon lmc-icon">▣</span><span className={`feature-status ${lmc.phase === 'connected' ? 'green' : ''}`}>{phases[lmc.phase]}</span><h2>Learning Mall Core</h2><p>查看 Module 课程资料、下载原文件，并读取学校通知。</p><span className="feature-link">{lmc.coursesAt ? `${lmc.courses.length} 门课程 · ${lmc.unreadCount ?? '—'} 条未读通知` : '进入 Learning Mall'}<span>↗</span></span></button>
             <button type="button" className="feature-card card" onClick={() => navigate('mail')}><span className="feature-icon" aria-hidden="true">✉</span><h2>西浦邮箱</h2><p>登录 Outlook，连接邮件列表、正文和发送工具。</p><span className="feature-link">进入西浦邮箱<span aria-hidden="true">↗</span></span></button>
           </div>
-          <div className="home-footnote">保存账号后，程序会尝试自动登录。登录失败时可选择手动登录，学校要求验证时会打开官方窗口。</div>
+          <div className="home-footnote">保存账号后，程序会尝试自动登录。登录失败时可选择手动登录或自动重试，学校要求验证时会打开官方窗口。</div>
         </>}
 
         {page === 'account' && <>
@@ -156,7 +155,7 @@ export function App(): React.JSX.Element {
             </label>
             <label className="account-toggle-row">
               <span className="account-setting-text">允许 Agent 提交 LMC 作业<small>仅在你明确要求时提交。LMC 重连后权限继续有效，重启应用需重新授权。</small></span>
-              <input type="checkbox" role="switch" checked={lmc.submitEnabled} disabled={!api || action}
+              <input type="checkbox" role="switch" checked={lmc.submitEnabled} disabled={!api || action || !lmc.submitEnabled && lmc.phase !== 'connected'}
                 onChange={event => {
                   if (event.currentTarget.checked) lmcSubmitConsent.current?.showModal()
                   else if (api) void run(() => api.lmc.setSubmitEnabled(false), '无法更改作业提交设置。')
@@ -194,7 +193,7 @@ export function App(): React.JSX.Element {
               </div>
             </div></div>}
           </section>
-          <div className="account-explanation"><h2>自动登录怎样工作</h2><ol><li>优先恢复仍有效的学校会话。</li><li>需要重新登录时，程序填写已保存的账号密码并点击学校的登录按钮。</li><li>自动登录失败后，可点击对应模块的「手动登录」继续。</li><li>遇到验证码、二次验证或页面确认时，打开官方窗口提醒你完成。</li></ol><p>可以随时更新或删除保存的信息。断开某个服务不会删除这里的学校账号。</p></div>
+          <div className="account-explanation"><h2>自动登录怎样工作</h2><ol><li>优先恢复仍有效的学校会话。</li><li>需要重新登录时，程序填写已保存的账号密码并点击学校的登录按钮。</li><li>自动登录失败后，可在对应模块选择「手动登录」或「自动重试」。</li><li>遇到验证码、二次验证或页面确认时，打开官方窗口提醒你完成。</li></ol><p>可以随时更新或删除保存的信息。断开某个服务不会删除这里的学校账号。</p></div>
         </>}
 
         {page === 'ams' && <AmsPage state={ams} ebridge={ebridge} refresh={async()=>{await Promise.all([api.ams.refresh(),api.ebridge.refresh()])}} api={api?.ams} action={action} run={run} onAccount={() => navigate('account')} />}
@@ -214,7 +213,7 @@ export function App(): React.JSX.Element {
       }}>学校关于考试考核学术诚信的相关要求</a>。</p>
       <div className="actions">
         <button type="button" autoFocus onClick={() => lmcSubmitConsent.current?.close()}>暂不开启</button>
-        <button type="button" className="primary" disabled={!api || action} onClick={() => {
+        <button type="button" className="primary" disabled={!api || action || lmc.phase !== 'connected'} onClick={() => {
           lmcSubmitConsent.current?.close()
           if (api) void run(() => api.lmc.setSubmitEnabled(true), '无法开启作业提交权限。')
         }}>同意并开启</button>

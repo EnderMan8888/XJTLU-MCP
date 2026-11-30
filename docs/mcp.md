@@ -50,7 +50,8 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 | `get_library_overview` | `refresh?` | 各校区和楼层的 `floorId`、剩余座位数和总数，无需登录 |
 | `get_library_seats` | `floorId`、`date?`、`start?`、`end?` | 当前登录账号可查询的楼层座位、`seatId`、座位号、可预约状态和开放时段 |
 | `reserve_library_seat` | `floorId`、`seatId` 或 `seatNumber`、`date?`、`start?`、`end?`、`title?`、`memo?`；或仅传 `requestId` | 发起需用户确认的预约，或查询现有请求的状态和学校确认结果 |
-| `get_library_reservations` | `date?` | 当前账号在该日期的预约，默认今天 |
+| `get_library_reservations` | `date?` | 当前账号在该日期的预约、`availableActions` 和学校给出的暂离返回时间 `returnBy`，默认今天 |
+| `operate_library_reservation` | `reservationId`、`action` 为 `temporary_leave`（暂离）或 `check_out`（签退）、`date?` | 执行个人座位预约操作。`performed: true` 表示学校已确认，`null` 表示需核对 |
 | `get_lmc_notification` | `from?`、`to?`（年月日）、`includeSignIn?`；或仅传 `notificationId` | 查询通知，或列出一则公告的附件和 `fileId` |
 | `list_lmc_modules` | `refresh?` | 当前可见课程的 `courseId`、课程名和简称，保持 Core 最近访问顺序 |
 | `get_module_contents` | `courseId`、`folderId?`、`refresh?` | 课程章节、活动类型和已读取到的作业时间 `assignmentDates`。指定文件夹时返回文件名、相对路径和 `fileId` |
@@ -76,6 +77,8 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 成绩在第一次调用或显式刷新时按需读取。当前学期优先按已配置的校历确定，其他时候使用 eBridge 课表返回的学期。当前学期的分项成绩按校方学年、成绩记录和课程注册信息匹配。无法匹配学期的分项可在 `scope: "all"` 查看。
 
 ### 图书馆预约
+
+用户明确要求暂离或签退时，先查询预约列表，再用该条预约的 `id` 作为 `reservationId`，并使用 `availableActions` 中对应的操作。签退会结束预约。操作结果待确认时用 `get_library_reservations` 核对学校状态。
 
 1. 调用 `get_library_overview` 获取 `floorId`，再调用 `get_library_seats` 选择座位和时段。时间用 `HH:mm`，开始和结束一起提供。两者都省略时默认今天现在至 22:00。
 2. 调用 `reserve_library_seat`，使用同一楼层、时段和座位。桌面应用显示五分钟内有效的确认请求。
@@ -105,7 +108,7 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 {"name":"upload_lmc_assignment","arguments":{"courseId":"12","activityId":"activity:12:assign:34","filePath":"D:/Coursework/report.pdf"}}
 ```
 
-每次启动工作台时，可在学术诚信弹窗授权 Agent 提交作业，也可暂不开启。权限在本次运行期间跨 LMC 重连保留。手动关闭后，可在「账号与设置 → Agent 操作权限」重新开启并确认。开启后，仅在用户明确要求且调用传 `submit: true` 时，Agent 会在后台勾选学校的提交声明并继续提交。`submitted: true` 表示学校页面已确认提交，`false` 表示还需在学校窗口操作，`null` 表示结果待核对。需要手动确认或核对结果时，工作台会显示学校窗口。只上传时若返回 `assignment_declaration_required`，请在学校作业编辑页勾选提交声明后再试。
+LMC 已连接时，可在「账号与设置 → Agent 操作权限」手动开启「允许 Agent 提交 LMC 作业」并在弹窗确认学术诚信声明。LMC 重连会保留授权。手动关闭或重启工作台后，需再次手动开启并授权。开启后，仅在用户明确要求且调用传 `submit: true` 时，Agent 会在后台勾选学校的提交声明并继续提交。`submitted: true` 表示学校页面已确认提交，`false` 表示还需在学校窗口操作，`null` 表示结果待核对。需要手动确认或核对结果时，工作台会显示学校窗口。只上传时若返回 `assignment_declaration_required`，请在学校作业编辑页勾选提交声明后再试。
 
 ### 西浦邮箱
 

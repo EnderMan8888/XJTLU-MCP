@@ -1,6 +1,6 @@
 import { constants, createCipheriv, publicEncrypt, randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import { LIBRARY_API, type LibraryFloor, type LibrarySeat, type LibraryReservation, type SeatSearch, type SeatSelection, type SeatInterval } from '../shared/library.ts'
+import { LIBRARY_API, LIBRARY_RESERVATION_ACTIONS, type LibraryReservationAction, type LibraryFloor, type LibrarySeat, type LibraryReservation, type SeatSearch, type SeatSelection, type SeatInterval } from '../shared/library.ts'
 import {libraryNowWindow} from '../shared/library-time.ts'
 
 export class LibraryError extends Error {
@@ -34,17 +34,21 @@ export function retryAfter(value:string|null):number {
   return Math.max(60_000,Number.isFinite(seconds)?seconds*1000:Number.isFinite(date)?date-Date.now():300_000)
 }
 export async function libraryRequest(fetcher:LibraryFetcher,path:string,token='',body?:unknown):Promise<unknown> {
-  // Only these read endpoints and the explicit single-seat submission are exposed.
-  const allowed=['seatMenu','sysConfig/public','reserve','reserve/areaInfo','sysInfo','login/publicKey','reserve/seat','reserve/resvInfo']
-  if(!allowed.includes(path.split('?')[0]) || (body!==undefined && path!=='reserve/seat'))throw new LibraryError('validation','不支持的图书馆操作。')
+  const endpoint=path.split('?')[0]
+  const action=/^(?:seatOperation\/tempLeave\?resvId=[1-9]\d{0,19}|reserve\/endAhaed\?uuid=[a-zA-Z0-9_-]{1,100})$/.test(path)
+  const reserving=path==='reserve/seat' && body!==undefined
+  const reading=['seatMenu','sysConfig/public','reserve','reserve/areaInfo','sysInfo','login/publicKey','reserve/resvInfo'].includes(endpoint)
+  if(!((reading && body===undefined) || (reserving && token) || (action && token && body===undefined)))throw new LibraryError('validation','不支持的图书馆操作。')
+  const writing=reserving||action
+  const method=writing?'POST':'GET'
   let response:Response
-  try {response=await fetcher(LIBRARY_API+path,{method:body===undefined?'GET':'POST',headers:{Accept:'application/json',lan:'2','Cache-Control':'no-cache',...(token?{token}:{}),...(body!==undefined?{'Content-Type':'application/json'}:{})},credentials:token?'include':'omit',redirect:'manual',signal:AbortSignal.timeout(20_000),...(body!==undefined?{body:JSON.stringify(body)}:{})})}
-  catch{throw new LibraryError(body===undefined?'network':'uncertain',body===undefined?'无法连接图书馆，请检查网络。':'提交结果暂未确认，请先查看“我的预约”，确认后再决定是否重新操作。')}
-  if(process.argv.includes('--inspect-library'))console.log('LIBRARY_HTTP',JSON.stringify({endpoint:path.split('?')[0],queryKeys:[...new URLSearchParams(path.split('?')[1]||'').keys()],method:body===undefined?'GET':'POST',status:response.status}))
+  try {response=await fetcher(LIBRARY_API+path,{method,headers:{Accept:'application/json',lan:'2','Cache-Control':'no-cache',...(token?{token}:{}),...(body!==undefined?{'Content-Type':'application/json'}:{})},credentials:token?'include':'omit',redirect:'manual',signal:AbortSignal.timeout(20_000),...(body!==undefined?{body:JSON.stringify(body)}:{})})}
+  catch{throw new LibraryError(writing?'uncertain':'network',writing?'提交结果暂未确认，请先查看“我的预约”，确认后再决定是否重新操作。':'无法连接图书馆，请检查网络。')}
+  if(process.argv.includes('--inspect-library'))console.log('LIBRARY_HTTP',JSON.stringify({endpoint,queryKeys:[...new URLSearchParams(path.split('?')[1]||'').keys()],method,status:response.status}))
   if(response.status===429)throw new LibraryError('rate-limit','学校要求放慢查询，正在等待后重试。',retryAfter(response.headers.get('Retry-After')))
   if([401,403].includes(response.status)||response.status>=300&&response.status<400)throw new LibraryError('auth','学校要求重新登录，预约连接已暂停。')
-  if(!response.ok){const action=path.startsWith('reserve/resvInfo')?'预约记录':path.startsWith('reserve?')?'座位':path.startsWith('seatMenu')?'楼层':'图书馆';throw new LibraryError(body===undefined?'server':'uncertain',body===undefined?`${action}查询未成功（HTTP ${response.status}），请稍后再查或打开学校原页。`:'服务器暂未确认提交结果，请先查看“我的预约”。')}
-  const reader=response.body?.getReader(); if(!reader)throw new LibraryError('schema','学校响应为空。')
+  if(!response.ok){const label=path.startsWith('reserve/resvInfo')?'预约记录':path.startsWith('reserve?')?'座位':path.startsWith('seatMenu')?'楼层':'图书馆';throw new LibraryError(writing?'uncertain':'server',writing?'服务器暂未确认提交结果，请先查看“我的预约”。':`${label}查询未成功（HTTP ${response.status}），请稍后再查或打开学校原页。`)}
+  const reader=response.body?.getReader(); if(!reader)throw new LibraryError(writing?'uncertain':'schema',writing?'学校未返回操作结果，请先查看“我的预约”。':'学校响应为空。')
   const chunks:Uint8Array[]=[];let length=0
   try {
     const limit=4_000_000
@@ -58,7 +62,7 @@ export async function libraryRequest(fetcher:LibraryFetcher,path:string,token=''
     if(envelope.data.code===429)throw new LibraryError('rate-limit','学校要求稍后再查询。')
     if(envelope.data.code!==0)throw new LibraryError('validation',envelope.data.message||'学校未接受这次操作，请检查预约条件。')
     return value
-  } catch(error){if(error instanceof LibraryError)throw error;throw new LibraryError(body===undefined?'schema':'uncertain',body===undefined?'学校返回格式有变化，保留上次数据。':'提交结果无法确认，请先查看“我的预约”，避免重复提交。')}
+  } catch(error){if(error instanceof LibraryError)throw error;throw new LibraryError(writing?'uncertain':'schema',writing?'提交结果无法确认，请先查看“我的预约”，避免重复提交。':'学校返回格式有变化，保留上次数据。')}
   finally{reader.releaseLock()}
 }
 export const envelopeData=(payload:unknown):unknown=>(payload as {data?:unknown}).data
@@ -66,7 +70,9 @@ export function reservationQuery(date:string,page=1):URLSearchParams {
   z.iso.date().parse(date)
   return new URLSearchParams({beginDate:date,endDate:date,page:String(page),pageNum:'100',needStatus:'0',orderKey:'gmt_create',orderModel:'desc'})
 }
-export function parseLibraryReservations(payload:unknown):{records:LibraryReservation[];rawCount:number;count:number|null} {
+export const libraryReservationOperation = z.object({id:z.string().min(1).max(200),action:z.enum(LIBRARY_RESERVATION_ACTIONS)}).strict()
+export type LibraryReservationTarget = { id:string; path:string; action:LibraryReservationAction }
+export function parseLibraryReservations(payload:unknown, account?:number):{records:LibraryReservation[];targets:LibraryReservationTarget[];rawCount:number;count:number|null} {
   const parsed=z.object({code:z.literal(0),data:z.array(z.record(z.string(),z.unknown())).max(1000),count:z.number().int().nonnegative().optional()}).safeParse(payload)
   if(!parsed.success)throw new LibraryError('schema','预约记录格式有变化，请在学校原页核对。')
   const text=(value:unknown):string=>typeof value==='string'||typeof value==='number'?String(value).slice(0,300):''
@@ -78,15 +84,35 @@ export function parseLibraryReservations(payload:unknown):{records:LibraryReserv
   const status=(value:unknown):string=>{
     const mask=Number(value)
     if(!Number.isSafeInteger(mask)||mask<0)return text(value)
-    const labels:[number,string][]=[[1,'预约成功'],[2,'未生效'],[4,'已生效'],[8,'待支付'],[16,'违约'],[32,'已支付'],[64,'已签到'],[128,'已结束'],[256,'审核中'],[512,'审核未通过'],[1024,'审核通过']]
+    const labels:[number,string][]=[[1,'预约成功'],[2,'未生效'],[4,'已生效'],[8,'待支付'],[16,'违约'],[32,'已支付'],[64,'已签到'],[128,'已结束'],[256,'审核中'],[512,'审核未通过'],[1024,'审核通过'],[2048,'暂离']]
     return labels.filter(([bit])=>(mask&bit)>0).map(([,label])=>label).join('、')||`学校状态 ${mask}`
   }
-  const records=parsed.data.data.filter(r=>Number(r.classKind)===8).map((r,index)=>({
-    id:text(r.resvId??r.uuid??r.id)||String(index),
-    seat:text(r.devName)||(Array.isArray(r.resvDevInfoList)?r.resvDevInfoList.map(d=>d&&typeof d==='object'&&'devName'in d?text(d.devName):'').filter(Boolean).join('、'):''),
-    begin:formatTime(r.resvBeginTime),end:formatTime(r.resvEndTime),status:text(r.statusName)||status(r.resvStatus)
-  }))
-  return {records,rawCount:parsed.data.data.length,count:parsed.data.count??null}
+  const targets:LibraryReservationTarget[]=[]
+  const records=parsed.data.data.filter(r=>Number(r.classKind)===8).map((r,index):LibraryReservation=>{
+    const id=text(r.resvId??r.uuid??r.id)||String(index)
+    const availableActions:LibraryReservationAction[]=[]
+    const mask=Number(r.resvStatus), uuid=typeof r.uuid==='string'?r.uuid:''
+    const resvId=typeof r.resvId==='string'||Number.isSafeInteger(r.resvId)?text(r.resvId):''
+    if(account!==undefined && Number(r.appAccNo)===account && /^[1-9]\d{0,19}$/.test(resvId) && Number.isSafeInteger(mask) && mask>0 && !(mask&128)){
+      const device=Array.isArray(r.resvDevInfoList)?r.resvDevInfoList[0]:undefined
+      const seatDevice=!device||typeof device==='object'&&Number(device.classKind)===8
+      if(seatDevice && (mask&64) && !(mask&2048)){
+        availableActions.push('temporary_leave')
+        targets.push({id,action:'temporary_leave',path:`seatOperation/tempLeave?resvId=${resvId}`})
+      }
+      if((r.endEarly===true||r.endEarly===1) && /^[a-zA-Z0-9_-]{1,100}$/.test(uuid)){
+        availableActions.push('check_out')
+        targets.push({id,action:'check_out',path:`reserve/endAhaed?uuid=${uuid}`})
+      }
+    }
+    const returnBy=mask&2048 ? formatTime(r.tempLeaveEndTime) : ''
+    return {
+      id, seat:text(r.devName)||(Array.isArray(r.resvDevInfoList)?r.resvDevInfoList.map(d=>d&&typeof d==='object'&&'devName'in d?text(d.devName):'').filter(Boolean).join('、'):''),
+      begin:formatTime(r.resvBeginTime),end:formatTime(r.resvEndTime),status:text(r.statusName)||status(r.resvStatus),
+      ...(account!==undefined && {availableActions}), ...(returnBy && {returnBy})
+    }
+  })
+  return {records,targets,rawCount:parsed.data.data.length,count:parsed.data.count??null}
 }
 const time=z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
 export const seatSearchSchema=z.object({floorId:z.number().int().positive(),date:z.string().regex(/^20\d{2}-\d{2}-\d{2}$/),start:time,end:time,startMode:z.literal('now').optional()}).strict()

@@ -1,5 +1,5 @@
 import { BrowserWindow, session } from 'electron'
-import { schoolLoginAction } from '../shared/ams'
+import { canRetrySchoolLogin, schoolLoginAction } from '../shared/ams'
 import { EBRIDGE_ENTRY, EBRIDGE_ORIGIN, initialEbridgeState, type EbridgeState, type EbridgeView, type EbridgeGradeView, type EbridgeGradeModule, type EbridgeCacheView, type EbridgeOverview } from '../shared/ebridge'
 import type { CredentialStatus } from '../shared/credentials'
 import type { AccountConsumer, AccountService } from '../services/account-service'
@@ -144,8 +144,9 @@ export class EbridgeService implements AccountConsumer {
     return { ...cache, restored: cache.restored.filter(view => !views.includes(view)) }
   }
 
-  async connect(): Promise<void> {
+  async connect(userInitiated = false): Promise<void> {
     if (this.disconnectTask) await this.disconnectTask
+    if (userInitiated && canRetrySchoolLogin(this.state.phase)) { this.startLogin(false); return }
     if (this.state.phase === 'manual-login-required') return
     if (this.state.phase === 'verification-required' && this.window) { await this.showLogin(); return }
     if (this.watch || this.pending) return
@@ -509,7 +510,7 @@ export class EbridgeService implements AccountConsumer {
 
   async showLogin(): Promise<void> {
     if (this.disconnectTask) await this.disconnectTask
-    if (this.state.phase === 'manual-login-required') {
+    if (canRetrySchoolLogin(this.state.phase)) {
       const win = this.window
       if (!win || win.isDestroyed() || (!this.watch && (win.webContents.isLoadingMainFrame() || !isAuthenticationOrigin(win.webContents.getURL())))) {
         this.startLogin(true)
@@ -518,14 +519,14 @@ export class EbridgeService implements AccountConsumer {
       const g = this.generation
       this.manual = true
       this.watch ??= setInterval(() => void this.tick(g, win), 750)
-      this.update({ message: SCHOOL_MANUAL_LOGIN_MESSAGE })
+      this.update({ phase: 'manual-login-required', message: SCHOOL_MANUAL_LOGIN_MESSAGE })
     } else if (!this.window || this.window.isDestroyed()) await this.connect()
     this.explicit = true
     showSchoolLoginWindow(this.window)
   }
   async openSource(view: EbridgeView): Promise<void> {
     if (view !== 'courses' && view !== 'timetable' && view !== 'exams' && view !== 'grades') throw new Error('请选择课程、课表、考试安排或成绩查询。')
-    if (schoolLoginAction(this.state.phase) || this.watch || this.pending) { await this.showLogin(); return }
+    if (schoolLoginAction(this.state.phase) || canRetrySchoolLogin(this.state.phase) || this.watch || this.pending) { await this.showLogin(); return }
     await this.showLogin()
     const url = this.routes.get(view)
     if (url && this.window) await this.window.loadURL(url)

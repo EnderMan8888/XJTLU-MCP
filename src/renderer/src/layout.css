@@ -37,6 +37,7 @@ html,body,#root{height:100%;overflow:hidden}
 .agent-submit-dialog::backdrop { background: #15254645; }
 .agent-submit-dialog p { color: #36435e; }
 .agent-submit-dialog a { color: #28499f; }
+.library-record-actions button { padding: 5px 9px; }
 .account-archive-action > span { color: #519b7d; }
 .account-archive-action > button { flex-shrink: 0; padding: 8px 11px; font-size: 11px; }
 .account-toggle-row input { appearance: none; position: relative; flex: 0 0 40px; width: 40px; height: 22px; margin: 0; border: 1px solid #9ca9bf; border-radius: 12px; background: #d8e0ec; cursor: inherit; }
