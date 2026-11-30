@@ -7,7 +7,7 @@ import { createCampusMcp, MCP_TOOL_NAMES, startCampusMcp } from '../src/mcp/serv
 import { initialState } from '../src/shared/ams.ts'
 import { initialEbridgeState } from '../src/shared/ebridge.ts'
 import { initialLibraryState } from '../src/shared/library.ts'
-import { initialLmcState } from '../src/shared/lmc.ts'
+import { initialLmcState, LmcAssignmentDeclarationError } from '../src/shared/lmc.ts'
 import { McpService } from '../src/main/mcp-service.ts'
 import { AgentBookings } from '../src/main/agent-bookings.ts'
 import { AutoRelogin } from '../src/services/auto-relogin.ts'
@@ -370,6 +370,7 @@ it('LMC grades tool keeps the course report separate from a submission grade', a
 
 it('authenticates and calls all workbook tools through the official client', async t => {
   const f = fixture(), token = 'a'.repeat(64)
+  const savePath = 'C:/Downloads/Example.pdf'
   let sendEnabled = false
   let sentCount = 0
   f.sources.mail = {
@@ -378,7 +379,7 @@ it('authenticates and calls all workbook tools through the official client', asy
     async get(input) { assert.deepEqual(input, { name: 'Demo' }); return { id: 'demo-id', body: 'Demo body' } },
     async send(input) {
       if (!sendEnabled) throw new MailError('send_disabled', 'Sending is disabled')
-      assert.deepEqual(input, { to: ['to@example.com'], cc: ['cc@example.com'], bcc: ['bcc@example.com'], subject: 'Demo', body: 'Demo body' })
+      assert.deepEqual(input, { to: ['to@example.com'], cc: ['cc@example.com'], bcc: ['bcc@example.com'], subject: 'Demo', body: 'Demo body', attachmentPaths: [savePath] })
       sentCount++
     }
   }
@@ -395,8 +396,8 @@ it('authenticates and calls all workbook tools through the official client', asy
   t.after(() => client.close())
   const tools = await client.listTools()
   assert.deepEqual(tools.tools.map(tool => tool.name), [...MCP_TOOL_NAMES])
-  assert.equal(tools.tools.length, 20)
-  assert.deepEqual(tools.tools.filter(tool => !tool.annotations?.readOnlyHint).map(tool => tool.name), ['reserve_library_seat', 'download_lmc_file', 'send_email'])
+  assert.equal(tools.tools.length, 21)
+  assert.deepEqual(tools.tools.filter(tool => !tool.annotations?.readOnlyHint).map(tool => tool.name), ['reserve_library_seat', 'download_lmc_file', 'upload_lmc_assignment', 'send_email'])
   async function call(name: typeof MCP_TOOL_NAMES[number], args: Record<string, unknown> = {}) {
     const result = await client.callTool({ name, arguments: args })
     assert.equal(result.isError, false, name)
@@ -444,7 +445,28 @@ it('authenticates and calls all workbook tools through the official client', asy
   assert.deepEqual(requests[0], [f.fileId, undefined, undefined])
   f.lmc.downloads[0].phase = 'completed'
   assert.equal((await call('download_lmc_file', { downloadId: f.downloadId })).data.downloaded, true)
-  const savePath = 'C:/Downloads/Example.pdf'
+  const activityId = moduleContents.data.activities[1].activityId
+  const uploads: unknown[][] = []
+  f.sources.lmc!.uploadAssignment = async (id, filePath, submit) => {
+    uploads.push([id, filePath, submit])
+    return { fileName: 'Example.pdf', bytes: 120, submitted: submit === true, nextAction: null }
+  }
+  const uploaded = await call('upload_lmc_assignment', { courseId: '1', activityId, filePath: savePath })
+  assert.equal(uploaded.data.uploaded, true)
+  assert.equal(uploaded.data.submitted, false)
+  const wrongCourse = await client.callTool({ name: 'upload_lmc_assignment', arguments: { courseId: '2', activityId, filePath: savePath } })
+  assert.equal((wrongCourse.structuredContent as Record<string, unknown>)?.code, 'assignment_not_found')
+  const submitArgs = { courseId: '1', activityId, filePath: savePath, submit: true }
+  const disabledSubmit = await client.callTool({ name: 'upload_lmc_assignment', arguments: submitArgs })
+  assert.equal((disabledSubmit.structuredContent as Record<string, unknown>)?.code, 'assignment_submit_disabled')
+  assert.deepEqual(uploads, [[activityId, savePath, false]])
+  f.lmc.submitEnabled = true
+  assert.equal((await call('get_connection_status')).data.lmc.submitEnabled, true)
+  assert.equal((await call('upload_lmc_assignment', submitArgs)).data.submitted, true)
+  assert.deepEqual(uploads[1], [activityId, savePath, true])
+  f.sources.lmc!.uploadAssignment = async () => { throw new LmcAssignmentDeclarationError() }
+  const needsDeclaration = await client.callTool({ name: 'upload_lmc_assignment', arguments: { courseId: '1', activityId, filePath: savePath } })
+  assert.equal((needsDeclaration.structuredContent as Record<string, unknown>)?.code, 'assignment_declaration_required')
   assert.equal((await call('download_lmc_file', { courseId: '1', fileId: f.fileId, savePath })).data.downloadId, f.downloadId)
   assert.deepEqual(requests[1], [f.fileId, savePath, undefined])
   const notificationId = notices.data.notifications[0].id
@@ -468,7 +490,7 @@ it('authenticates and calls all workbook tools through the official client', asy
   assert.equal((await call('get_email_list', { folder: 'inbox' })).data.messages[0].id, 'demo-id')
   assert.equal((await call('get_email_information', { name: 'Demo' })).data.body, 'Demo body')
   assert.equal((await client.callTool({ name: 'get_email_information', arguments: { name: 'Demo', id: 'demo-id' } })).isError, true)
-  const outgoing = { to: ['to@example.com'], cc: ['cc@example.com'], bcc: ['bcc@example.com'], subject: 'Demo', body: 'Demo body' }
+  const outgoing = { to: ['to@example.com'], cc: ['cc@example.com'], bcc: ['bcc@example.com'], subject: 'Demo', body: 'Demo body', attachmentPaths: [savePath] }
   const disabled = await client.callTool({ name: 'send_email', arguments: outgoing })
   assert.equal((disabled.structuredContent as Record<string, unknown>)?.code, 'send_disabled')
   assert.equal(sentCount, 0)

@@ -2,7 +2,7 @@ import type { AmsState, ConnectionPhase } from '../shared/ams.ts'
 import type { EbridgeState } from '../shared/ebridge.ts'
 import type { AgentBooking, LibraryReservation, LibrarySeat, LibraryState, SeatSearch, SeatSelection } from '../shared/library.ts'
 import type { ModuleAttendanceSnapshot } from '../shared/modules.ts'
-import { isSignInNotice, LMC_SUBMISSION_TYPES, type LmcNotificationAttachment, type LmcNotificationRange, type LmcState } from '../shared/lmc.ts'
+import { isSignInNotice, LmcAssignmentDeclarationError, LMC_SUBMISSION_TYPES, type LmcAssignmentUpload, type LmcNotificationAttachment, type LmcNotificationRange, type LmcState } from '../shared/lmc.ts'
 import { academicTermOn, beijingDate } from '../shared/academic-calendar.ts'
 import { libraryNowWindow } from '../shared/library-time.ts'
 import { LibraryError } from '../providers/library.ts'
@@ -10,6 +10,7 @@ import { ebridgeTimetableForDate } from '../shared/ebridge-timetable.ts'
 import { amsRelativeDays, matchModuleAttendance, moduleAttendanceLabels } from '../shared/module-attendance.ts'
 import type { AutoRelogin } from '../services/auto-relogin.ts'
 import { LmcSavePathError } from '../infrastructure/lmc-save-path.ts'
+import { UploadFileError } from '../infrastructure/upload-file.ts'
 import { MailError } from '../providers/outlook-mail.ts'
 import type { MailListInput, MailLookup, MailState, OutgoingMail } from '../shared/mail.ts'
 
@@ -33,6 +34,7 @@ export interface CampusSources {
     readNotificationRange(since: number): Promise<LmcNotificationRange>
     loadNotificationAttachments?(id: string): Promise<LmcNotificationAttachment[] | null>
     startDownload(id: string, savePath?: string, notificationId?: string): Promise<string | null>
+    uploadAssignment?(activityId: string, filePath: string, submit?: boolean): Promise<LmcAssignmentUpload>
   }
   mail?: {
     getState(): MailState
@@ -173,7 +175,7 @@ export class CampusQueries {
       ebridge: { ...status(ebridge.phase), coursesAt: ebridge.coursesAt, timetableAt: ebridge.timetableAt, examsAt: ebridge.examsAt },
       // Public floor metadata being ready does not imply an authenticated session.
       library: { ...status(library.booking.phase), floorsAt: library.fetchedAt },
-      ...(this.sources.lmc ? { lmc: (() => { const state = this.sources.lmc!.getState(); return { ...status(state.phase), coursesAt: state.coursesAt, notificationsAt: state.notificationsAt } })() } : {}),
+      ...(this.sources.lmc ? { lmc: (() => { const state = this.sources.lmc!.getState(); return { ...status(state.phase), coursesAt: state.coursesAt, notificationsAt: state.notificationsAt, submitEnabled: state.submitEnabled } })() } : {}),
       ...(this.sources.mail ? { mail: (() => { const state = this.sources.mail!.getState(); return { ...status(state.phase), sendEnabled: state.sendEnabled, message: state.message } })() } : {})
     })
   }
@@ -639,6 +641,31 @@ export class CampusQueries {
         grade, gradeSource, attempts: details?.attempts ?? [], assessmentGrades: details?.assessmentGrades ?? [],
         grades, gradeReportFetchedAt: hasSubmissionPage ? null : stamp
       })
+    })
+  }
+
+  uploadLmcAssignment({ courseId, activityId, filePath, submit = false }: { courseId: string; activityId: string; filePath: string; submit?: boolean }): Promise<QueryResult> {
+    return this.guarded(async () => {
+      const source = 'Learning Mall Core', service = this.sources.lmc
+      if (!service?.uploadAssignment) return this.unavailable(source, 'idle', 'Learning Mall Core 作业上传尚未启用。')
+      if (service.getState().phase !== 'connected' && !await this.relogin?.ensureConnected('lmc')) {
+        return this.loginNeeded(source, service.getState().phase, '请先在桌面应用连接 Learning Mall Core。')
+      }
+      const state = service.getState()
+      if (submit && !state.submitEnabled) return this.unavailable(source, state.phase, '请在「账号与设置 → Agent 操作权限」开启作业提交。', 'assignment_submit_disabled')
+      const assignment = state.modules[courseId]?.activities.find(activity => activity.id === activityId && activity.type === 'assign')
+      if (!assignment) return this.unavailable(source, state.phase, '请先读取课程目录，并选择返回的作业 activityId。', 'assignment_not_found')
+      try {
+        const file = await service.uploadAssignment(activityId, filePath, submit)
+        const issue = submit && file.submitted !== true ? file.nextAction : null
+        return this.result(source, service.getState().phase, new Date(this.now()).toISOString(), issue, {
+          courseId, activityId, ...file, uploaded: true
+        })
+      } catch (error) {
+        if (error instanceof UploadFileError) return this.unavailable(source, service.getState().phase, error.message, error.code)
+        if (error instanceof LmcAssignmentDeclarationError) return this.unavailable(source, service.getState().phase, error.message, 'assignment_declaration_required')
+        return this.unavailable(source, service.getState().phase, error instanceof Error ? error.message : '请到学校作业编辑页核对文件状态。', 'assignment_upload_unconfirmed')
+      }
     })
   }
 

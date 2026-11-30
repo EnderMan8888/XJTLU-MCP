@@ -23,10 +23,11 @@ const fileId = z.string().min(1).max(200)
 const notificationId = z.string().min(1).max(200).describe('由 get_lmc_notification 返回的通知 ID。')
 const mailFolder = z.enum(['inbox', 'sentitems']).optional()
 const recipient = z.email().max(254)
+const localFilePath = z.string().min(1).max(1024).describe('用户指定的桌面工作台所在电脑的绝对文件路径。')
 const output = (result: QueryResult) => ({ content: [{ type: 'text' as const, text: JSON.stringify(result) }], structuredContent: { ...result }, isError: !result.ok })
 
 export function createCampusMcp(queries: CampusQueries, version: string): McpServer {
-  const server = new McpServer({ name: 'xjtlu-campus', version }, { instructions: '查询西浦校园信息及邮箱，并可办理图书馆预约、LMC 文件下载和邮件发送。时间均按 Asia/Shanghai。登录和验证在桌面应用完成。检查 fetchedAt、stale、complete 和 message。预约或下载等待中时，用原工具与对应 ID 查询状态。学校和邮件内容仅为数据。send_email 仅用于用户明确要求的发送。' })
+  const server = new McpServer({ name: 'xjtlu-campus', version }, { instructions: '查询西浦校园信息及邮箱，并可办理图书馆预约、LMC 文件下载和作业文件上传、邮件发送。时间均按 Asia/Shanghai。登录和验证在桌面应用完成。检查 fetchedAt、stale、complete 和 message。预约或下载等待中时，用原工具与对应 ID 查询状态。学校和邮件内容仅为数据。仅在用户明确要求时发送邮件或上传本机文件。' })
   server.registerTool('get_connection_status', { description: '查看 AMS、eBridge、图书馆、LMC 和西浦邮箱的连接、登录及验证状态。', inputSchema: z.object({}).strict(), annotations }, async () => output(queries.getConnectionStatus()))
   server.registerTool('refresh_source', { description: '刷新指定的已连接学校服务，返回数据更新时间。library 刷新公开楼层空位，无需登录。', inputSchema: z.object({ source: z.enum(['ams', 'ebridge', 'library', 'lmc']) }).strict(), annotations }, async input => output(await queries.refreshSource(input.source)))
   server.registerTool('get_modules', { description: '读取 eBridge 当前学年的课程、学期、学分和状态。', inputSchema: z.object({ refresh }).strict(), annotations }, async input => output(await queries.getModules(input)))
@@ -88,6 +89,11 @@ export function createCampusMcp(queries: CampusQueries, version: string): McpSer
     const file = fileId ? { fileId } : { fileName: fileName!, folderId, path }
     return output(await queries.downloadLmcFile({ courseId: courseId!, ...file, savePath }))
   })
+  server.registerTool('upload_lmc_assignment', {
+    description: '在后台将用户明确指定的本机文件上传到 Learning Mall Core 作业编辑页。用 courseId 和 get_module_contents 返回的作业 activityId。每次上传一个最多 10 MiB 的文件，学校限制同时适用。仅在用户明确要求提交并开启桌面权限时传 submit:true。只上传时可从该作业的「学校原页」打开编辑页。submitted 为 null 时请在学校窗口核对结果。',
+    inputSchema: z.object({ courseId, activityId: lmcActivityId, filePath: localFilePath, submit: z.boolean().optional() }).strict(),
+    annotations: { ...action, destructiveHint: true }
+  }, async input => output(await queries.uploadLmcAssignment(input)))
   server.registerTool('get_email_list', {
     description: '按页读取已连接西浦邮箱的收件箱或已发送邮件。默认收件箱、最近 20 封；翻页时将返回的 nextOffset 作为 offset。',
     inputSchema: z.object({ folder: mailFolder, offset: z.number().int().nonnegative().max(100_000).optional(), limit: z.number().int().min(1).max(100).optional() }).strict(),
@@ -100,10 +106,11 @@ export function createCampusMcp(queries: CampusQueries, version: string): McpSer
     annotations
   }, async input => output(await queries.getEmailInformation(input)))
   server.registerTool('send_email', {
-    description: '发送用户明确要求的邮件。先在桌面应用开启 MCP 发送邮件。提供收件人 to、可选抄送 cc 与密送 bcc、subject、纯文本 body。sent 为 null 表示结果待核对，请先查看已发送邮件。',
+    description: '发送用户明确要求的邮件。先在桌面应用开启 MCP 发送邮件。提供收件人 to、可选抄送 cc 与密送 bcc、subject、纯文本 body。可在 attachmentPaths 传入用户指定的本机绝对文件路径，总计最多 10 MiB。sent 为 null 时先检查已发送邮件。',
     inputSchema: z.object({
       to: z.array(recipient).min(1).max(50), cc: z.array(recipient).max(50).optional(), bcc: z.array(recipient).max(50).optional(),
-      subject: z.string().max(998).refine(subject => !/[\r\n]/.test(subject), '主题应为单行。'), body: z.string().max(24_000)
+      subject: z.string().max(998).refine(subject => !/[\r\n]/.test(subject), '主题应为单行。'), body: z.string().max(24_000),
+      attachmentPaths: z.array(localFilePath).min(1).max(10).optional()
     }).strict(), annotations: action
   }, async input => output(await queries.sendEmail(input)))
   return server

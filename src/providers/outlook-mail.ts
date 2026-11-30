@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
 import type { MailFolder, MailListPage, MailMessage, MailSummary, OutgoingMail } from '../shared/mail.ts'
+import type { UploadFile } from '../infrastructure/upload-file.ts'
 
 export class MailError extends Error {
   readonly code: string
@@ -25,7 +26,7 @@ const folderResult = z.object({
   TotalItemsInView: z.number().int().nonnegative(), Items: z.array(mailItem).nullish()
 })
 
-export type MailAction = 'FindItem' | 'GetFolder' | 'GetItem' | 'CreateItem'
+export type MailAction = 'FindItem' | 'GetFolder' | 'GetItem' | 'CreateItem' | 'SendItem'
 export type OutlookRequest = (action: MailAction, payload: object) => Promise<unknown>
 const typed = <T extends object>(type: string, fields: T) => ({ __type: `${type}:#Exchange`, ...fields })
 const property = (name: string) => typed('PropertyUri', { FieldURI: name })
@@ -103,16 +104,42 @@ export class OutlookMail {
       bcc: (item.BccRecipients ?? []).map(displayAddress) }
   }
 
-  async send(message: OutgoingMail): Promise<void> {
-    const recipients = (addresses: string[]) => addresses.map(address => typed('EmailAddressWrapper', { EmailAddress: address, RoutingType: 'SMTP' }))
+  private async createAttachmentDraft(message: object, attachments: UploadFile[]) {
     try {
-      await this.call('CreateItem', {
-        MessageDisposition: 'SendAndSaveCopy',
-        Items: [typed('Message', {
-          Subject: message.subject, Body: typed('BodyContentType', { BodyType: 'Text', Value: message.body }),
-          ToRecipients: recipients(message.to), CcRecipients: recipients(message.cc ?? []), BccRecipients: recipients(message.bcc ?? [])
-        })]
+      const created = await this.call('CreateItem', {
+        MessageDisposition: 'SaveOnly', SavedItemFolderId: folderId('drafts'),
+        Items: [typed('Message', { ...message, Attachments: attachments.map(file => typed('FileAttachment', {
+          Name: file.name, Content: file.bytes.toString('base64'), ContentType: 'application/octet-stream', IsInline: false
+        })) })]
       })
+      const draft = z.array(z.object({ ItemId: itemId })).length(1).parse(created.Items)[0].ItemId
+      const verified = await this.call('GetItem', {
+        ItemShape: typed('ItemResponseShape', { BaseShape: 'IdOnly', AdditionalProperties: [property('Attachments')] }),
+        ItemIds: [typed('ItemId', draft)]
+      })
+      const saved = z.array(z.object({ ItemId: itemId, Attachments: z.array(z.object({ Name: z.string(), Size: z.number().optional() })) }))
+        .length(1).parse(verified.Items)[0]
+      if (saved.ItemId.Id !== draft.Id || saved.Attachments.length !== attachments.length || !attachments.every(file =>
+        saved.Attachments.some(attachment => attachment.Name === file.name && (attachment.Size === undefined || attachment.Size === file.bytes.length)))) {
+        throw new Error('Incomplete draft attachments')
+      }
+      return saved.ItemId
+    } catch (error) {
+      if (error instanceof MailError && ['not_connected', 'send_disabled', 'mail_access_denied'].includes(error.code)) throw error
+      throw new MailError('mail_attachment_unverified', '未能确认 Exchange 已保存所有附件。邮件未发出，请在 Outlook 检查草稿。')
+    }
+  }
+
+  async send(message: OutgoingMail, attachments: UploadFile[] = []): Promise<void> {
+    const recipients = (addresses: string[]) => addresses.map(address => typed('EmailAddressWrapper', { EmailAddress: address, RoutingType: 'SMTP' }))
+    const payload = {
+      Subject: message.subject, Body: typed('BodyContentType', { BodyType: 'Text', Value: message.body }),
+      ToRecipients: recipients(message.to), CcRecipients: recipients(message.cc ?? []), BccRecipients: recipients(message.bcc ?? [])
+    }
+    const draft = attachments.length ? await this.createAttachmentDraft(payload, attachments) : null
+    try {
+      if (draft) await this.call('SendItem', { ItemIds: [typed('ItemId', draft)], SaveItemToFolder: true, SavedItemFolderId: folderId('sentitems') })
+      else await this.call('CreateItem', { MessageDisposition: 'SendAndSaveCopy', Items: [typed('Message', payload)] })
     } catch (error) {
       if (error instanceof MailError && ['not_connected', 'send_disabled', 'mail_rejected', 'mail_access_denied'].includes(error.code)) throw error
       throw new MailError('delivery_unknown', '未收到 Exchange 的发送确认。请先查看已发送邮件，避免重复发送。')

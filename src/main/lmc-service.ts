@@ -1,13 +1,16 @@
 import { app, BrowserWindow, session, shell, type DownloadItem, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import type { AccountConsumer, AccountService } from '../services/account-service'
 import type { CredentialStatus } from '../shared/credentials'
-import { initialLmcState, LMC_ORIGIN, LMC_SUBMISSION_TYPES, type LmcAssignmentDates, type LmcDownload, type LmcFile, type LmcModule, type LmcNotification, type LmcNotificationAttachment, type LmcNotificationRange, type LmcReadSnapshot, type LmcSource, type LmcState } from '../shared/lmc'
+import { initialLmcState, LmcAssignmentDeclarationError, LMC_ORIGIN, LMC_SUBMISSION_TYPES, type LmcAssignmentDates, type LmcAssignmentUpload, type LmcDownload, type LmcFile, type LmcModule, type LmcNotification, type LmcNotificationAttachment, type LmcNotificationRange, type LmcReadSnapshot, type LmcSource, type LmcState } from '../shared/lmc'
 import { cleanLmcAssignmentDates, lmcAcademicUrl, lmcAjaxScript, lmcAssignmentCardsScript, lmcAssignmentPageInspection, lmcCourseInspection, lmcDownloadAllowed, lmcFileInspection, lmcFileUrl, lmcForumAttachmentsScript, lmcForumTarget, lmcId, lmcSchoolUrl, lmcText, parseLmcCourses, parseLmcForumAttachments, parseLmcNotifications, safeLmcFilename, type LmcFilesDocument, type LmcPageDocument } from '../providers/lmc'
 import { lmcActivityResultScript, lmcAssessmentResult, lmcCourseGradesScript, lmcGradeReport } from '../providers/lmc-grades'
 import { LmcSavePathError, prepareLmcSavePath, type LmcSaveTarget } from '../infrastructure/lmc-save-path'
+import { lmcUploadLimit, readUploadFile } from '../infrastructure/upload-file'
+import { lmcAssignmentSubmissionScript, lmcAssignmentUploadScript, type LmcSubmissionStep } from '../providers/lmc-assignment-upload'
 import { buildAutomaticLoginScript, buildLoginInspectionScript, isAuthenticationOrigin, isCredentialPage, SCHOOL_VERIFICATION_MESSAGE } from '../security/login-policy'
 import { isAbortedNavigation, schoolLoginFailure, SCHOOL_MANUAL_LOGIN_MESSAGE, showSchoolLoginWindow } from './school-login-window'
 
@@ -41,6 +44,8 @@ export class LmcService implements AccountConsumer {
   private ticket: DownloadTicket | null = null
   private items = new Map<string, DownloadItem>()
   private saved = new Map<string, string>()
+  private assignmentWindows = new Map<string, BrowserWindow>()
+  private assignmentUpload: object | null = null
   private publish: (state: LmcState) => void
   private account: AccountService
 
@@ -51,7 +56,14 @@ export class LmcService implements AccountConsumer {
     this.school.on('will-download', this.onDownload)
   }
   getState(): LmcState { return structuredClone(this.state) }
-  private update(next: Partial<LmcState>): void { if (!this.disposed) { this.state = { ...this.state, ...next }; this.publish(this.getState()) } }
+  private update(next: Partial<LmcState>): void {
+    if (this.disposed) return
+    this.state = { ...this.state, ...next }
+    this.publish(this.getState())
+  }
+  setSubmitEnabled(enabled: boolean): void {
+    this.update({ submitEnabled: enabled })
+  }
   private valid(g: number, win: BrowserWindow): boolean { return !this.disposed && this.generation === g && this.win === win && !win.isDestroyed() }
   private stopWatch(): void { if (this.watch) clearInterval(this.watch); this.watch = null }
   private attention(message: string): void {
@@ -90,6 +102,7 @@ export class LmcService implements AccountConsumer {
   private startLogin(manual: boolean): void {
     if (this.disposed) return
     this.stopWatch(); this.generation++; this.credentialGeneration++
+    this.closeAssignmentWindows()
     const previous = this.win
     this.win = null
     previous?.destroy()
@@ -523,6 +536,135 @@ export class LmcService implements AccountConsumer {
   }
   async cancelDownload(input: unknown): Promise<void> { const id = z.string().max(200).parse(input); if (this.ticket?.id === id) this.cancelTicket('下载已取消。', true); this.items.get(id)?.cancel() }
   async revealDownload(input: unknown): Promise<void> { const id = z.string().max(200).parse(input), path = this.saved.get(id); if (!path) throw new Error('文件尚未下载完成。'); shell.showItemInFolder(path) }
+
+  async uploadAssignment(activityId: string, filePath: string, submit = false): Promise<LmcAssignmentUpload> {
+    const sourceWindow = this.requireWindow()
+    if (submit && !this.state.submitEnabled) throw new Error('请在「账号与设置 → Agent 操作权限」开启作业提交。')
+    const { id, route } = this.route(activityId, 'activity')
+    const [prefix, courseId, kind, cmid] = id.split(':')
+    if (prefix !== 'activity' || courseId !== route.courseId || kind !== 'assign' || !lmcId.safeParse(cmid).success) {
+      throw new Error('请选择课程目录中支持文件提交的作业。')
+    }
+    if (this.assignmentUpload) throw new Error('上一份作业文件仍在上传，请等待结果。')
+    const upload = {}
+    const generation = this.generation, credentials = this.credentialGeneration
+    this.assignmentUpload = upload
+    let window: BrowserWindow | undefined
+    let editorAction: 'keep' | 'show' | 'close' = 'keep'
+    const valid = () => this.valid(generation, sourceWindow) && credentials === this.credentialGeneration && this.assignmentUpload === upload
+    const url = `${LMC_ORIGIN}/mod/assign/view.php?id=${cmid}&action=editsubmission`
+    try {
+      const file = await readUploadFile(filePath, lmcUploadLimit)
+      if (!valid()) throw new Error('LMC 会话已更改，请重新选择作业。')
+      window = this.assignmentWindows.get(id)
+      if (!window || window.isDestroyed()) {
+        const editor = new BrowserWindow({ title: 'Learning Mall Core · 作业编辑', width: 1180, height: 840, show: false,
+          autoHideMenuBar: true, webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } })
+        this.assignmentWindows.set(id, editor)
+        editor.once('closed', () => { if (this.assignmentWindows.get(id) === editor) this.assignmentWindows.delete(id) })
+        editor.webContents.on('will-navigate', event => { if (!lmcAcademicUrl(event.url)) event.preventDefault() })
+        editor.webContents.on('will-redirect', (event, target) => { if (!lmcAcademicUrl(target)) event.preventDefault() })
+        editor.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+        window = editor
+      }
+      const contents = window.webContents
+      if (contents.getURL() !== url) {
+        const timeout = new AbortController()
+        try {
+          await Promise.race([window.loadURL(url), delay(15_000, null, { signal: timeout.signal }).then(() => {
+            contents.stop()
+            throw new Error('学校作业编辑页加载超时。')
+          })])
+        } catch { throw new Error('未能打开学校作业编辑页，请检查 LMC 会话和作业状态。') }
+        finally { timeout.abort() }
+      }
+      const execute = (mode: 'inspect' | 'start' | 'verify') => {
+        if (!valid() || contents.isDestroyed() || contents.getURL() !== url) throw new Error('作业编辑页已切换，请在学校窗口确认。')
+        if (submit && mode === 'start' && !this.state.submitEnabled) throw new Error('Agent 作业提交权限已关闭，可从该作业的「学校原页」继续处理。')
+        const code = lmcAssignmentUploadScript(cmid, file.name, mode, mode === 'start' ? file : undefined, submit && this.state.submitEnabled)
+        return (contents.executeJavaScriptInIsolatedWorld(1005, [{ code }]) as Promise<string>).catch(() => {
+          throw new Error('作业上传状态暂未确认，请在学校编辑页查看。')
+        })
+      }
+      const readyBy = Date.now() + 5000
+      let state = await execute('inspect')
+      while (state === 'waiting' && Date.now() < readyBy) { await delay(200); state = await execute('inspect') }
+      if (state === 'duplicate') throw new Error('作业编辑页已有同名文件，请从该作业的「学校原页」核对。')
+      if (state === 'ready') state = await execute('start')
+      if (state === 'declaration') {
+        editorAction = 'show'
+        throw new LmcAssignmentDeclarationError()
+      }
+      if (state !== 'started') throw new Error('此作业的文件上传控件当前不可用，可打开该作业的「学校原页」查看。')
+      editorAction = 'show' // Keep the same page available if the upload result is uncertain.
+      const verifyBy = Date.now() + 25_000
+      do {
+        await delay(250)
+        if (await execute('verify') === 'uploaded') {
+          const result = submit ? await this.submitAssignment(contents, cmid, file.name, valid)
+            : { submitted: false, nextAction: '文件已上传到编辑页。可在工作台点击该作业的「学校原页」继续保存或提交。' }
+          editorAction = 'keep'
+          if (submit) editorAction = result.submitted ? 'close' : 'show'
+          if (result.submitted && valid() && this.state.activityResults[id]) {
+            const activityResults = { ...this.state.activityResults }
+            delete activityResults[id]
+            this.update({ activityResults })
+          }
+          return { fileName: file.name, bytes: file.bytes.length, ...result }
+        }
+      } while (Date.now() < verifyBy)
+      throw new Error('尚未确认文件已上传，请在学校编辑页查看，以免重复上传。')
+    } finally {
+      if (valid() && window && !window.isDestroyed()) {
+        if (editorAction === 'show') showSchoolLoginWindow(window)
+        else if (editorAction === 'close' && !window.isVisible()) window.destroy()
+      }
+      if (this.assignmentUpload === upload) this.assignmentUpload = null
+    }
+  }
+
+  private async submitAssignment(contents: WebContents, cmid: string, fileName: string, valid: () => boolean): Promise<Pick<LmcAssignmentUpload, 'submitted' | 'nextAction'>> {
+    const allowed = () => valid() && !contents.isDestroyed() && this.state.submitEnabled
+    const execute = async (step: LmcSubmissionStep): Promise<string> => {
+      if (!allowed()) return 'disabled'
+      const code = lmcAssignmentSubmissionScript(cmid, fileName, step, true)
+      return contents.executeJavaScriptInIsolatedWorld(1005, [{ code }]).catch(() => 'unknown')
+    }
+    const advance = async (step: Exclude<LmcSubmissionStep, 'status'>): Promise<string> => {
+      let loaded = false
+      const onLoad = () => { loaded = true }
+      contents.on('did-finish-load', onLoad)
+      try {
+        const state = await execute(step)
+        if (state !== 'started') return loaded ? 'loaded' : state
+        const until = Date.now() + 7000
+        while (allowed() && !loaded && Date.now() < until) await delay(150)
+        return loaded ? 'loaded' : 'unknown'
+      } finally { if (!contents.isDestroyed()) contents.removeListener('did-finish-load', onLoad) }
+    }
+    const manual = { submitted: false, nextAction: '请在学校窗口完成保存或提交。' }
+    const declaration = { submitted: false, nextAction: '学校表单还有一项需要确认，请在学校窗口处理。' }
+    const unknown = { submitted: null, nextAction: '尚未确认最终提交状态，请先在学校窗口核对。' }
+    const completed = { submitted: true, nextAction: null }
+    const saved = await advance('save')
+    if (saved === 'declaration') return declaration
+    if (saved !== 'loaded') return saved === 'unknown' ? unknown : manual
+    const status = await execute('status')
+    if (status === 'submitted') return completed
+    if (status !== 'draft') return unknown
+    if (await advance('offer') !== 'loaded') return manual
+    const confirmed = await advance('confirm')
+    if (confirmed === 'declaration') return declaration
+    if (confirmed !== 'loaded') return confirmed === 'unknown' ? unknown : manual
+    return await execute('status') === 'submitted' ? completed : unknown
+  }
+
+  private closeAssignmentWindows(): void {
+    this.assignmentUpload = null
+    for (const window of this.assignmentWindows.values()) if (!window.isDestroyed()) window.destroy()
+    this.assignmentWindows.clear()
+  }
+
   async showLogin(): Promise<void> {
     if (this.state.phase === 'manual-login-required') {
       const win = this.win
@@ -549,7 +691,21 @@ export class LmcService implements AccountConsumer {
     else if (source.kind === 'activity') {
       const { id, route } = this.route(source.id)
       url = route.url
-      if (url.startsWith(`${LMC_ORIGIN}/mod/assign/view.php?id=`)) assignment = { id, courseId: route.courseId }
+      if (url.startsWith(`${LMC_ORIGIN}/mod/assign/view.php?id=`)) {
+        const editor = this.assignmentWindows.get(id)
+        if (editor && !editor.isDestroyed()) {
+          const current = URL.parse(editor.webContents.getURL())
+          const activity = new URL(url)
+          if (current && lmcAcademicUrl(current.href) && current.pathname === activity.pathname &&
+            current.searchParams.get('id') === activity.searchParams.get('id') &&
+            !current.searchParams.has('userid') && !current.searchParams.has('begin') &&
+            ['editsubmission', 'submit'].includes(current.searchParams.get('action') ?? '')) {
+            showSchoolLoginWindow(editor)
+            return Promise.resolve()
+          }
+        }
+        assignment = { id, courseId: route.courseId }
+      }
     }
     else if (source.kind === 'notification') { const target = this.notificationRoutes.get(source.id); if (!target) throw new Error('这条通知未提供可打开的原文入口。'); url = target.url }
     return this.queued('open-source', async (g, win) => {
@@ -572,6 +728,7 @@ export class LmcService implements AccountConsumer {
   }
   async cancelAccountAutomation(): Promise<void> {
     this.credentialGeneration++
+    this.closeAssignmentWindows()
     const contents = this.win?.webContents
     if (contents && !contents.isDestroyed() && isAuthenticationOrigin(contents.getURL())) await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: 'globalThis.__xjtluLoginAttempt=null' }]).catch(() => {})
     await this.automatic?.catch(() => {})
@@ -582,10 +739,11 @@ export class LmcService implements AccountConsumer {
   }
   private reset(): void {
     this.generation++; this.credentialGeneration++; this.stopWatch(); this.cancelTicket('下载已取消。', true)
+    this.closeAssignmentWindows()
     for (const item of this.items.values()) item.cancel()
     this.items.clear(); this.saved.clear(); this.routes.clear(); this.notificationRoutes.clear(); this.notificationOffset = 0; this.notificationReads.clear(); this.startingDownload = null; this.pending.clear(); this.tail = Promise.resolve()
     const win = this.win; this.win = null; win?.destroy()
-    this.state = initialLmcState()
+    this.state = { ...initialLmcState(), submitEnabled: this.state.submitEnabled }
   }
   async disconnect(): Promise<void> { this.reset(); this.update({ message: 'LMC 已断开，首页公共学校账号保留。' }); await this.school.clearStorageData(); await this.school.clearCache() }
   dispose(): void { this.disposed = true; this.reset(); this.school.removeListener('will-download', this.onDownload) }

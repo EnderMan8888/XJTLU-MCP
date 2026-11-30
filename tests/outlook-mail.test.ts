@@ -34,6 +34,35 @@ it('submits all recipient classes and requires an Exchange success response', as
   await assert.rejects(() => ambiguous.send(input), { code: 'delivery_unknown' })
 })
 
+it('sends attachments only after Exchange confirms the file on the draft', async () => {
+  const input = { to: ['to@example.com'], subject: 'Demo', body: 'Example' }
+  const bytes = Buffer.from('sample')
+  const attachment = { name: 'example.txt', bytes }
+  const actions: string[] = []
+  let uploadSucceeded = false
+  const mail = new OutlookMail(async (action, payload) => {
+    actions.push(action)
+    const body = (payload as { Body: { MessageDisposition?: string; Items?: { Attachments: { Content: string }[] }[]; ItemIds?: { Id: string; ChangeKey: string }[] } }).Body
+    if (action === 'CreateItem') {
+      assert.equal(body.MessageDisposition, 'SaveOnly')
+      assert.equal(body.Items?.[0].Attachments[0].Content, bytes.toString('base64'))
+      return success({ Items: [item] })
+    }
+    if (action === 'GetItem') {
+      const Attachments = uploadSucceeded ? [{ Name: attachment.name, Size: bytes.length }] : []
+      return success({ Items: [{ ...item, ItemId: { ...item.ItemId, ChangeKey: 'fresh' }, Attachments }] })
+    }
+    assert.equal(action, 'SendItem')
+    assert.equal(body.ItemIds?.[0].ChangeKey, 'fresh')
+    return success({})
+  })
+  await assert.rejects(() => mail.send(input, [attachment]), { code: 'mail_attachment_unverified' })
+  assert.deepEqual(actions.splice(0), ['CreateItem', 'GetItem'])
+  uploadSucceeded = true
+  await mail.send(input, [attachment])
+  assert.deepEqual(actions, ['CreateItem', 'GetItem', 'SendItem'])
+})
+
 it('identifies the signed-in Inbox and requests HTML only for a formatted message', async () => {
   const requests: string[] = []
   const mail = new OutlookMail(async (action, payload) => {

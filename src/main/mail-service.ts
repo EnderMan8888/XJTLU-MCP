@@ -9,13 +9,14 @@ import { buildAutomaticLoginScript, buildLoginInspectionScript, isAuthentication
 import { initialMailState, type MailFolder, type MailHistory, type MailLogin, type MailListInput, type MailLookup, type MailMessage, type MailState, type OutgoingMail } from '../shared/mail'
 import type { AccountService } from '../services/account-service'
 import type { MailArchive } from '../infrastructure/mail-archive'
+import { mailAttachmentLimit, readUploadFile, UploadFileError, type UploadFile } from '../infrastructure/upload-file'
 import { MailError, OutlookMail, type MailAction } from '../providers/outlook-mail'
 
 const canaryName = 'X-OWA-CANARY'
 const maxResponseBytes = 4 * 1024 * 1024
 const loginNeeded = () => new MailError('not_connected', '请先从桌面应用登录邮箱，再调用邮件工具。')
 const sessionChanged = () => new MailError('mail_session_changed', '邮箱会话已更改。')
-const sendingDisabled = () => new MailError('send_disabled', '请在「账号与设置 → 西浦邮箱」开启 Agent 发送邮件。')
+const sendingDisabled = () => new MailError('send_disabled', '请在「账号与设置 → Agent 操作权限」开启邮件发送。')
 const archiveUnavailable = '本机邮件存储暂不可用，请检查西浦邮箱设置。'
 type MailboxSession = { origin: string; canary: string; cookieHeader: string }
 
@@ -316,8 +317,7 @@ export class MailService {
     return null
   }
 
-  private async request(action: MailAction, payload: object): Promise<unknown> {
-    const scope = this.sessionScope
+  private async request(action: MailAction, payload: object, scope = this.sessionScope): Promise<unknown> {
     await this.reset
     const current = await this.findSession(scope.signal)
     if (!current) throw loginNeeded()
@@ -326,7 +326,7 @@ export class MailService {
 
   private async requestFrom(current: MailboxSession, scope: AbortController, action: MailAction, payload: object): Promise<unknown> {
     scope.signal.throwIfAborted()
-    if (action === 'CreateItem' && !this.state.sendEnabled) throw sendingDisabled()
+    if ((action === 'CreateItem' || action === 'SendItem') && !this.state.sendEnabled) throw sendingDisabled()
     const { origin, canary, cookieHeader } = current
     const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(12_000)])
     const response = await this.school.fetch(`${origin}/owa/service.svc?action=${action}`, {
@@ -519,9 +519,27 @@ export class MailService {
     if (!this.state.sendEnabled) throw sendingDisabled()
     if (this.sending) throw new MailError('mail_busy', '上一封邮件仍在发送，请等待结果。')
     this.sending = true
-    try { await this.readOnce(() => this.outlook.send(message)) }
+    const scope = this.sessionScope
+    try {
+      const attachments: UploadFile[] = []
+      const names = new Set<string>()
+      let remaining = mailAttachmentLimit
+      for (const path of message.attachmentPaths ?? []) {
+        const file = await readUploadFile(path, remaining)
+        if (scope.signal.aborted) throw sessionChanged()
+        const name = file.name.normalize('NFC').toLowerCase()
+        if (names.has(name)) throw new MailError('duplicate_attachment_name', '附件文件名重复，请先重命名。')
+        names.add(name)
+        attachments.push(file)
+        remaining -= file.bytes.length
+      }
+      if (scope.signal.aborted) throw sessionChanged()
+      const outlook = new OutlookMail((action, payload) => this.request(action, payload, scope))
+      await this.readOnce(() => outlook.send(message, attachments))
+    }
     catch (error) {
       if (error instanceof MailError && error.code === 'not_connected') void this.reconnect()
+      if (error instanceof UploadFileError) throw new MailError(error.code, error.message)
       throw error
     }
     finally { this.sending = false }

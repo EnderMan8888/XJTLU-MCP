@@ -4,7 +4,7 @@ export type MailFolder = 'inbox' | 'sentitems'
 export type MailLogin = 'campus' | 'manual'
 export interface MailListInput { folder?: MailFolder; offset?: number; limit?: number }
 export interface MailLookup { id?: string; name?: string; folder?: MailFolder }
-export interface OutgoingMail { to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string }
+export interface OutgoingMail { to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; attachmentPaths?: string[] }
 export type MailAddress = { name: string | null; address: string | null }
 export type MailSummary = {
   id: string

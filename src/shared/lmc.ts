@@ -1,6 +1,10 @@
 import type { ConnectionPhase } from './ams'
 
 export const LMC_ORIGIN = 'https://core.xjtlu.edu.cn'
+export const LMC_ASSIGNMENT_INTEGRITY_URL = 'https://ice.xjtlu.edu.cn/local/staticpage/view.php?page=submission-chinese'
+export class LmcAssignmentDeclarationError extends Error {
+  constructor() { super('请先在学校作业编辑页勾选提交声明，再重试上传。开启 Agent 作业提交权限后，也可按你的要求直接提交。') }
+}
 export interface LmcCourse { id: string; title: string; shortName: string }
 export interface LmcAssignmentDates { opens: string | null; due: string | null }
 export interface LmcActivity { id: string; title: string; section: string; type: string; fileType: string; downloadable: boolean; assignmentDates?: LmcAssignmentDates }
@@ -44,9 +48,11 @@ export function isSignInNotice(title: string): boolean {
   return title.trim().replace(/\s+/g, ' ').toLowerCase() === 'new sign in to your learning mall core account'
 }
 export interface LmcDownload { id: string; name: string; phase: 'preparing' | 'downloading' | 'completed' | 'cancelled' | 'error'; received: number; total: number; message: string }
+export interface LmcAssignmentUpload { fileName: string; bytes: number; submitted: boolean | null; nextAction: string | null }
 export interface LmcState {
   phase: ConnectionPhase
   message: string
+  submitEnabled: boolean
   courses: LmcCourse[]
   coursesAt: string | null
   coursesComplete: boolean
@@ -68,6 +74,8 @@ export interface LmcBridge {
   refresh(): Promise<void>
   showLogin(): Promise<void>
   disconnect(): Promise<void>
+  setSubmitEnabled(enabled: boolean): Promise<void>
+  openAssignmentIntegrityRequirements(): Promise<void>
   loadCourse(id: string): Promise<void>
   loadCourseGrades(id: string): Promise<void>
   loadActivityResult(id: string, refresh?: boolean): Promise<void>
@@ -81,5 +89,5 @@ export interface LmcBridge {
   onState(listener: (state: LmcState) => void): () => void
 }
 export function initialLmcState(): LmcState {
-  return { phase: 'idle', message: '连接 Learning Mall Core，查看课程资料和通知。', courses: [], coursesAt: null, coursesComplete: false, modules: {}, courseGrades: {}, activityResults: {}, notifications: [], notificationsAt: null, unreadCount: null, moreNotifications: false, notificationsLoading: false, downloads: [], issues: { courses: null, notifications: null } }
+  return { phase: 'idle', message: '连接 Learning Mall Core，查看课程资料和通知。', submitEnabled: false, courses: [], coursesAt: null, coursesComplete: false, modules: {}, courseGrades: {}, activityResults: {}, notifications: [], notificationsAt: null, unreadCount: null, moreNotifications: false, notificationsLoading: false, downloads: [], issues: { courses: null, notifications: null } }
 }

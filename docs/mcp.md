@@ -39,7 +39,7 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 
 | 工具 | 输入 | 返回内容 |
 | --- | --- | --- |
-| `get_connection_status` | `{}` | AMS、eBridge、图书馆、LMC 和西浦邮箱的连接状态，以及邮箱发送开关 `sendEnabled` |
+| `get_connection_status` | `{}` | AMS、eBridge、图书馆、LMC 和西浦邮箱的连接状态，以及邮箱发送开关 `sendEnabled` 和作业提交开关 `submitEnabled` |
 | `refresh_source` | `source` 为 `ams`、`ebridge`、`library`、`lmc` | 刷新已连接的指定来源并返回各项更新时间。图书馆更新公开楼层数据 |
 | `get_modules` | `refresh?` | eBridge 当前学年的课程代码、名称、学期、学分和状态 |
 | `get_timetable` | `date?`、`refresh?` | 默认今天；指定日期的课程代码、名称、时间、教室、教学组、课程类型及教学周 |
@@ -56,9 +56,10 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 | `get_module_contents` | `courseId`、`folderId?`、`refresh?` | 课程章节、活动类型和已读取到的作业时间 `assignmentDates`。指定文件夹时返回文件名、相对路径和 `fileId` |
 | `get_lmc_grades` | `courseId`、`activityId?`、`refresh?` | 当前账号的课程 Grades。指定 `activityId` 时返回活动的成绩、公开评分反馈，以及作业、测验或互评的提交状态 |
 | `download_lmc_file` | 课程资料传 `courseId` 和 `fileId`，或按 `fileName`、`folderId?`、`path?` 定位；公告附件传 `notificationId` 和 `fileId`。发起下载时可传 `savePath?`；查进度时仅传 `downloadId` | 保存 LMC 原文件，或查询下载进度和结果 |
+| `upload_lmc_assignment` | `courseId`、作业 `activityId`、用户指定的本机绝对 `filePath`、可选 `submit` | 上传到作业编辑页。开启提交权限后可用 `submit: true` 同时提交，使用 `submitted` 查看结果 |
 | `get_email_list` | `folder?` 为 `inbox`（默认）或 `sentitems`，另有 `offset?`、`limit?`（默认 20，最多 100） | 邮件 ID、主题、发件人、时间、已读状态、附件标记和下页 `nextOffset` |
 | `get_email_information` | `id`，或 `name`（完整主题）和 `folder?` | 邮件正文、发件人、收件人、抄送、密送及时间等 |
-| `send_email` | `to`、`cc?`、`bcc?` 为邮箱地址数组，另有 `subject` 和纯文本 `body` | `sent: true` 表示 Exchange 已确认，`false` 表示未发送，`null` 表示结果待核对 |
+| `send_email` | `to`、`cc?`、`bcc?` 为邮箱地址数组，另有 `subject`、纯文本 `body`、可选本机绝对路径数组 `attachmentPaths` | `sent: true` 表示 Exchange 已确认，`false` 表示未发送，`null` 表示结果待核对 |
 
 调用示例：
 
@@ -98,6 +99,14 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 
 发起下载后用返回的 `downloadId` 查询进度。仅当 `downloaded` 为 true 时表示文件已经保存。状态查询只返回文件名、进度和结果。
 
+上传作业时，将 `get_module_contents` 返回的作业 `activityId` 和相应 `courseId` 传给 `upload_lmc_assignment`。`filePath` 是工作台所在电脑上的绝对路径，含文件名。每次上传一个文件，工作台上限为 10 MiB，同时遵守学校作业的文件类型、文件数和大小限制。只上传时，文件保留在后台的编辑页。可在工作台点击该作业的「学校原页」，打开同一编辑页保存或提交。
+
+```json
+{"name":"upload_lmc_assignment","arguments":{"courseId":"12","activityId":"activity:12:assign:34","filePath":"D:/Coursework/report.pdf"}}
+```
+
+每次启动工作台时，可在学术诚信弹窗授权 Agent 提交作业，也可暂不开启。权限在本次运行期间跨 LMC 重连保留。手动关闭后，可在「账号与设置 → Agent 操作权限」重新开启并确认。开启后，仅在用户明确要求且调用传 `submit: true` 时，Agent 会在后台勾选学校的提交声明并继续提交。`submitted: true` 表示学校页面已确认提交，`false` 表示还需在学校窗口操作，`null` 表示结果待核对。需要手动确认或核对结果时，工作台会显示学校窗口。只上传时若返回 `assignment_declaration_required`，请在学校作业编辑页勾选提交声明后再试。
+
 ### 西浦邮箱
 
 在桌面侧栏进入「西浦邮箱」。工作台优先复用既有会话，首次进入时尝试用已保存的账号从 `https://mail.xjtlu.edu.cn/` 登录。失败后可选「自动重试」或「手动登录」。若学校跳转到 Microsoft，可在登录窗口按页面提示继续。连接后工作台自动读取收件箱，MCP 使用同一会话。浏览器里的登录会话独立管理。
@@ -108,7 +117,13 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 
 在「账号与设置 → 会话过期后自动重登」开启「西浦邮箱」后，已连接的邮箱会在检测到会话过期时尝试使用已保存的学校账号重新登录。恢复成功后，正在等待的列表或正文读取会重试一次。若学校要求验证或 Microsoft 要求输入密码，请在官方窗口继续。
 
-发送默认关闭。在「账号与设置」的「西浦邮箱」区开启「允许 Agent 发送邮件」后才能发送。重启、退出邮箱或会话过期会关闭开关。若发送遇到会话过期，恢复连接后需重新开启开关并发起发送。发送结果不明确时，先调用 `get_email_list` 检查已发送邮件，再决定是否重试。
+发送默认关闭。在「账号与设置 → Agent 操作权限」开启「允许 Agent 发送邮件」后才能发送。重启、退出邮箱或会话过期会关闭开关。若发送遇到会话过期，恢复连接后需重新开启开关并发起发送。发送结果不明确时，先调用 `get_email_list` 检查已发送邮件，再决定是否重试。
+
+发附件时传 `attachmentPaths`，其中每项为用户明确指定的本机绝对文件路径。最多 10 个文件，总计最多 10 MiB，并受 Exchange 的限制。工作台先确认附件已写入 Exchange 草稿，再发邮件。若附件未获确认，请在 Outlook 检查草稿。
+
+```json
+{"name":"send_email","arguments":{"to":["example@example.com"],"subject":"报告","body":"请查收附件。","attachmentPaths":["D:/Coursework/report.pdf"]}}
+```
 
 ## 结果语义
 

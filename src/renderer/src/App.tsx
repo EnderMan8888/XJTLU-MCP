@@ -14,7 +14,7 @@ import { McpPage } from './McpPage'
 import { LmcPage } from './LmcPage'
 import { MailPage } from './MailPage'
 import { initialMailState } from '../../shared/mail'
-import { initialLmcState, type LmcState } from '../../shared/lmc'
+import { initialLmcState, LMC_ASSIGNMENT_INTEGRITY_URL, type LmcState } from '../../shared/lmc'
 import { AUTO_RELOGIN_SERVICES, type AutoReloginService, type AutoReloginSettings } from '../../shared/auto-relogin'
 
 type Page = 'home' | 'account' | 'ams' | 'ebridge' | 'library' | 'lmc' | 'mail' | 'mcp'
@@ -29,6 +29,7 @@ export function App(): React.JSX.Element {
   const [ebridge, setEbridge] = useState<EbridgeState>(initialEbridgeState)
   const [library,setLibrary]=useState<LibraryState>(initialLibraryState)
   const [lmc, setLmc] = useState<LmcState>(initialLmcState)
+  const lmcSubmitConsent = useRef<HTMLDialogElement>(null)
   const [mail, setMail] = useState(initialMailState)
   const [confirmClearMail, setConfirmClearMail] = useState(false)
   const [mailArchiveNotice, setMailArchiveNotice] = useState('')
@@ -50,7 +51,11 @@ export function App(): React.JSX.Element {
     const stopLmc = api.lmc.onState(state => { if (live) setLmc(state) })
     const stopMail = api.mail.onState(state => { if (live) setMail(state) })
     void api.mail.getState().then(state => { if (live) setMail(state) }).catch(() => { if (live) setError('无法读取邮箱状态。') })
-    void api.lmc.getState().then(state => { if (live) setLmc(state) }).catch(() => { if (live) setError('无法读取 LMC 状态。') })
+    void api.lmc.getState().then(state => {
+      if (!live) return
+      setLmc(state)
+      if (!state.submitEnabled && !lmcSubmitConsent.current?.open) lmcSubmitConsent.current?.showModal()
+    }).catch(() => { if (live) setError('无法读取 LMC 状态。') })
     void api.library.getState().then(state=>{if(live)setLibrary(state)}).catch(()=>{if(live)setError('无法读取图书馆状态。')})
     void api.ebridge.getState().then((state) => { if (live) setEbridge(state) }).catch(() => { if (live) setError('无法读取 eBridge 状态。') })
     void api.ams.getState().then((state) => { if (live) setAms(state) }).catch(() => { if (live) setError('无法读取 AMS 状态。') })
@@ -142,13 +147,24 @@ export function App(): React.JSX.Element {
             </label>)}
             {reloginError && <div className="notice error" role="alert">{reloginError}</div>}
           </section>
-          <section className="card account-card" aria-labelledby="mail-settings">
-            <div className="account-intro"><h2 id="mail-settings">西浦邮箱</h2></div>
+          <section className="card account-card" aria-labelledby="agent-actions">
+            <div className="account-intro"><h2 id="agent-actions">Agent 操作权限</h2></div>
             <label className="account-toggle-row">
               <span className="account-setting-text">允许 Agent 发送邮件<small>重启应用、退出邮箱或邮箱会话过期后关闭。</small></span>
               <input type="checkbox" role="switch" checked={mail.sendEnabled} disabled={!api || action || !mail.sendEnabled && mail.phase !== 'connected'}
                 onChange={event => { const enabled = event.currentTarget.checked; if (api) void run(async () => { await api.mail.setSendEnabled(enabled) }, '无法更改邮件发送设置。') }} />
             </label>
+            <label className="account-toggle-row">
+              <span className="account-setting-text">允许 Agent 提交 LMC 作业<small>仅在你明确要求时提交。LMC 重连后权限继续有效，重启应用需重新授权。</small></span>
+              <input type="checkbox" role="switch" checked={lmc.submitEnabled} disabled={!api || action}
+                onChange={event => {
+                  if (event.currentTarget.checked) lmcSubmitConsent.current?.showModal()
+                  else if (api) void run(() => api.lmc.setSubmitEnabled(false), '无法更改作业提交设置。')
+                }} />
+            </label>
+          </section>
+          <section className="card account-card" aria-labelledby="mail-settings">
+            <div className="account-intro"><h2 id="mail-settings">西浦邮箱</h2></div>
             <label className="account-toggle-row">
               <span className="account-setting-text">在本机存储历史邮件<small>加密保存浏览过的邮件列表和打开过的正文。</small></span>
               <input type="checkbox" role="switch" checked={mail.archive.enabled} disabled={!api || action}
@@ -190,5 +206,19 @@ export function App(): React.JSX.Element {
       </div>
       </div>
     </main>
+    <dialog ref={lmcSubmitConsent} className="modal agent-submit-dialog" aria-labelledby="lmc-submit-consent-title" aria-describedby="lmc-submit-consent-description">
+      <h2 id="lmc-submit-consent-title">允许 Agent 提交 LMC 作业</h2>
+      <p id="lmc-submit-consent-description">开启后，Agent 可在你明确要求提交时勾选学校的提交声明并提交作业。开启此选项即表示我已阅读、理解并同意遵守<a href={LMC_ASSIGNMENT_INTEGRITY_URL} onClick={event => {
+        event.preventDefault()
+        if (api) void run(() => api.lmc.openAssignmentIntegrityRequirements(), '无法打开学校的学术诚信要求。')
+      }}>学校关于考试考核学术诚信的相关要求</a>。</p>
+      <div className="actions">
+        <button type="button" autoFocus onClick={() => lmcSubmitConsent.current?.close()}>暂不开启</button>
+        <button type="button" className="primary" disabled={!api || action} onClick={() => {
+          lmcSubmitConsent.current?.close()
+          if (api) void run(() => api.lmc.setSubmitEnabled(true), '无法开启作业提交权限。')
+        }}>同意并开启</button>
+      </div>
+    </dialog>
   </div>
 }

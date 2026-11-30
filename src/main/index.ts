@@ -24,6 +24,7 @@ import { inspectKimiAgent, installKimiCode, uninstallKimiCode } from './kimi-cod
 import { inspectAntigravityAgent, installAntigravity, uninstallAntigravity } from './antigravity'
 import { AGENT_CLIENTS } from '../shared/mcp'
 import { LmcService } from './lmc-service'
+import { LMC_ASSIGNMENT_INTEGRITY_URL } from '../shared/lmc'
 import { MailService } from './mail-service'
 import { MailArchive } from '../infrastructure/mail-archive'
 import { MailError } from '../providers/outlook-mail'
@@ -255,6 +256,8 @@ else {
       'lmc:refresh': () => refreshSchool('lmc', () => lmc.refresh(), () => lmc.refresh()),
       'lmc:show-login': () => lmc.showLogin(),
       'lmc:disconnect': () => lmc.disconnect(),
+      'lmc:set-submit-enabled': (value: unknown) => lmc.setSubmitEnabled(z.boolean().parse(value)),
+      'lmc:open-assignment-integrity-requirements': () => shell.openExternal(LMC_ASSIGNMENT_INTEGRITY_URL),
       'lmc:load-course': (id: unknown) => readSchool('lmc', () => lmc.loadCourse(id)),
       'lmc:load-course-grades': (id: unknown) => readSchool('lmc', () => lmc.loadCourseGrades(id)),
       'lmc:load-activity-result': (value: unknown) => {

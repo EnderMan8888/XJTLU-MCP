@@ -15,14 +15,16 @@ const unavailable = () => new LmcSavePathError('save_path_unavailable', '无法�
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code
 const localPath = (path: string) => process.platform === 'win32' ? /^[a-z]:[\\/]/i.test(path) : isAbsolute(path)
 
-export async function prepareLmcSavePath(path: string, tempRoot: string) {
+export function isLocalFilePath(path: string): boolean {
   const segments = process.platform === 'win32' ? path.slice(3).split(/[\\/]/) : path.slice(1).split('/')
-  if (!localPath(path) || path.length > 1024 || /[\x00-\x1f]/.test(path)
-    || segments.some(part => !part || part === '.' || part === '..'
+  return localPath(path) && path.length <= 1024 && !/[\x00-\x1f]/.test(path)
+    && !segments.some(part => !part || part === '.' || part === '..'
       || process.platform === 'win32' && (/[<>:"|?*]|[. ]$/.test(part)
-        || /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])\s*(?:\.|$)/i.test(part)))) {
-    throw new LmcSavePathError('invalid_save_path', '请提供包含文件名的本机绝对路径。')
-  }
+        || /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])\s*(?:\.|$)/i.test(part)))
+}
+
+export async function prepareLmcSavePath(path: string, tempRoot: string) {
+  if (!isLocalFilePath(path)) throw new LmcSavePathError('invalid_save_path', '请提供包含文件名的本机绝对路径。')
 
   let parent: string
   try {
