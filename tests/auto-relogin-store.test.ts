@@ -16,13 +16,22 @@ it('automatic re-login settings default off, save independently, and survive res
   const store = new AutoReloginStore(directory)
   await store.load()
   assert.deepEqual(store.get(), defaultAutoRelogin)
-  await Promise.all([store.set('lmc', true), store.set('library', true), store.set('lmc', false), store.set('mail', true)])
+  assert.equal(store.getConnectAllOnStartup(), false)
+  await Promise.all([
+    store.set('lmc', true),
+    store.set('library', true),
+    store.setConnectAllOnStartup(true),
+    store.set('lmc', false),
+    store.set('mail', true)
+  ])
 
   const restored = new AutoReloginStore(directory)
   await restored.load()
   assert.deepEqual(restored.get(), { ...defaultAutoRelogin, library: true, mail: true })
+  assert.equal(restored.getConnectAllOnStartup(), true)
 
-  await writeFile(file, '{"lmc":true,"library":"true"}')
+  await writeFile(file, '{"lmc":true,"library":"true","connectAllOnStartup":"true"}')
   await restored.load()
   assert.deepEqual(restored.get(), { ...defaultAutoRelogin, lmc: true })
+  assert.equal(restored.getConnectAllOnStartup(), false)
 })

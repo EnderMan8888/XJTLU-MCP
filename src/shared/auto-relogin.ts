@@ -11,4 +11,7 @@ export const defaultAutoRelogin: AutoReloginSettings = {
 export interface SettingsBridge {
   getAutoRelogin(): Promise<AutoReloginSettings>
   setAutoRelogin(service: AutoReloginService, enabled: boolean): Promise<AutoReloginSettings>
+  getConnectAllOnStartup(): Promise<boolean>
+  setConnectAllOnStartup(enabled: boolean): Promise<boolean>
+  connectAll(): Promise<void>
 }

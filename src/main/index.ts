@@ -230,6 +230,19 @@ else {
         const { service, enabled } = z.object({ service: z.enum(AUTO_RELOGIN_SERVICES), enabled: z.boolean() }).strict().parse(value)
         return reloginSettings.set(service, enabled)
       },
+      'settings:get-connect-all-on-startup': () => reloginSettings.getConnectAllOnStartup(),
+      'settings:set-connect-all-on-startup': (value: unknown) => reloginSettings.setConnectAllOnStartup(z.boolean().parse(value)),
+      'settings:connect-all': () => {
+        if (!main || quitting) return
+        void ams.openLogin(true).catch(() => console.error('AMS connection failed.'))
+        void ebridge.connect(true).catch(() => console.error('eBridge connection failed.'))
+        void library.connect(true).catch(() => console.error('Library connection failed.'))
+        void lmc.connect(true).catch(() => console.error('LMC connection failed.'))
+        const mailPhase = mail.getState().phase
+        if (mailPhase !== 'connected' && mailPhase !== 'authenticating') {
+          void mail.open(main, 'campus').catch(() => console.error('Mail connection failed.'))
+        }
+      },
       'lmc:get-state': () => lmc.getState(),
       'mail:restore': () => {
         if (main && !quitting) return mail.restore(main)
@@ -387,11 +400,14 @@ else {
     showWorkbench()
     void mcp.setEnabled(true)
     if (smoke) main.setTitle('XJTLU-MCP · UI 测试')
-    if (!smoke && !process.argv.includes('--inspect-lmc')) void ams.openLogin().catch(() => console.error('AMS initial connection failed.'))
-    if (!smoke && !process.argv.includes('--inspect-lmc')) void ebridge.connect().catch(() => console.error('eBridge initial connection failed.'))
-    if (!smoke && process.argv.includes('--connect-lmc')) void lmc.connect().catch(() => console.error('LMC connection failed.'))
+    const connectAll = !smoke && !process.argv.includes('--inspect-lmc') && reloginSettings.getConnectAllOnStartup()
+    const inspectStartup = !smoke && (process.argv.includes('--inspect-home') || process.argv.includes('--inspect-ebridge') || process.argv.includes('--check-ebridge-refresh'))
+    if (connectAll || inspectStartup) void ams.openLogin().catch(() => console.error('AMS initial connection failed.'))
+    if (connectAll || inspectStartup) void ebridge.connect().catch(() => console.error('eBridge initial connection failed.'))
+    if (!smoke && (connectAll || process.argv.includes('--connect-lmc'))) void lmc.connect().catch(() => console.error('LMC connection failed.'))
     if (!smoke && process.argv.includes('--read-library')) void library.refresh().catch(() => console.error('Library query failed.'))
-    if (!smoke && process.argv.includes('--connect-library')) void library.connect().catch(() => console.error('Library connection failed.'))
+    if (!smoke && (connectAll || process.argv.includes('--connect-library'))) void library.connect().catch(() => console.error('Library connection failed.'))
+    if (connectAll && main && !quitting) void mail.restore(main).catch(() => console.error('Mail initial connection failed.'))
   }).catch(() => { console.error('The desktop application could not start.'); app.quit() })
 
   app.on('second-instance', (_event, argv) => {

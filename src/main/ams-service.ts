@@ -23,6 +23,7 @@ function message(error: unknown): string { return error instanceof AmsError ? er
 export class AmsService implements AccountConsumer {
   private school: Session
   private login: BrowserWindow | null = null
+  private sourceWindows = new Set<BrowserWindow>()
   private state = initialState()
   private pending: Promise<void> | null = null
   private attendanceGeneration=0
@@ -90,6 +91,7 @@ export class AmsService implements AccountConsumer {
     const previous = this.login
     this.login = null
     previous?.destroy()
+    this.closeSourceWindows()
     this.explicitWindow = show
     this.authenticating = true
     this.deadline = Date.now() + 60_000
@@ -232,6 +234,7 @@ export class AmsService implements AccountConsumer {
     const previous = this.login
     this.login = null
     previous?.destroy()
+    this.closeSourceWindows()
     await this.school.clearStorageData({ origin: AMS_ORIGIN, storages: ['localstorage'] })
     if (generation === this.generation && !this.disposed) this.beginLogin(false)
   }
@@ -367,11 +370,32 @@ export class AmsService implements AccountConsumer {
 
   async openSource(): Promise<void> {
     if (schoolLoginAction(this.state.phase)) return this.showLogin()
+    if (this.token && this.state.phase === 'connected') { await this.openSourceWindow(AMS_SOURCE); return }
     this.beginLogin(true, AMS_SOURCE)
   }
   async openModuleSource(): Promise<void> {
     if (schoolLoginAction(this.state.phase)) return this.showLogin()
+    if (this.token && this.state.phase === 'connected') { await this.openSourceWindow(AMS_MODULE_SOURCE); return }
     this.beginLogin(true, AMS_MODULE_SOURCE)
+  }
+  private async openSourceWindow(url: string): Promise<void> {
+    if (this.disposed || !isSchoolUrl(url)) return
+    const viewer = new BrowserWindow({
+      title: '西浦官方页面 · AMS', width: 1180, height: 800, minWidth: 800, show: true,
+      autoHideMenuBar: true,
+      webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
+    })
+    this.sourceWindows.add(viewer)
+    viewer.once('closed', () => { this.sourceWindows.delete(viewer) })
+    viewer.webContents.setWindowOpenHandler(({ url: next }) => { if (isSchoolUrl(next)) void viewer.loadURL(next).catch(() => {}); return { action: 'deny' } })
+    viewer.webContents.on('will-navigate', (event, next) => { if (!isSchoolUrl(next)) event.preventDefault() })
+    viewer.webContents.on('will-redirect', (event, next) => { if (!isSchoolUrl(next)) event.preventDefault() })
+    showSchoolLoginWindow(viewer)
+    await viewer.loadURL(url).catch(error => { if (!isAbortedNavigation(error)) throw error })
+  }
+  private closeSourceWindows(): void {
+    for (const viewer of this.sourceWindows) if (!viewer.isDestroyed()) viewer.destroy()
+    this.sourceWindows.clear()
   }
 
   async clearSession(): Promise<void> {
@@ -385,6 +409,7 @@ export class AmsService implements AccountConsumer {
     this.selectedTerm = null
     this.login?.destroy()
     this.login = null
+    this.closeSourceWindows()
     await this.school.clearStorageData()
     await this.school.clearCache()
     this.state = initialState()
@@ -400,5 +425,6 @@ export class AmsService implements AccountConsumer {
     this.token = ''
     this.login?.destroy()
     this.login = null
+    this.closeSourceWindows()
   }
 }

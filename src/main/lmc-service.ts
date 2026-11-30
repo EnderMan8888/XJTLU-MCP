@@ -46,6 +46,7 @@ export class LmcService implements AccountConsumer {
   private items = new Map<string, DownloadItem>()
   private saved = new Map<string, string>()
   private assignmentWindows = new Map<string, BrowserWindow>()
+  private sourceWindows = new Set<BrowserWindow>()
   private assignmentUpload: object | null = null
   private publish: (state: LmcState) => void
   private account: AccountService
@@ -106,6 +107,7 @@ export class LmcService implements AccountConsumer {
     if (this.disposed) return
     this.stopWatch(); this.generation++; this.credentialGeneration++
     this.closeAssignmentWindows()
+    this.closeSourceWindows()
     const previous = this.win
     this.win = null
     previous?.destroy()
@@ -711,13 +713,15 @@ export class LmcService implements AccountConsumer {
       }
     }
     else if (source.kind === 'notification') { const target = this.notificationRoutes.get(source.id); if (!target) throw new Error('这条通知未提供可打开的原文入口。'); url = target.url }
-    return this.queued('open-source', async (g, win) => {
-      await this.navigate(g, win, url)
-      if (!this.valid(g, win)) return
-      win.show(); win.focus()
-      if (!assignment || win.webContents.getURL() !== url) return
-      const result = await win.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: lmcAssignmentPageInspection }]).catch(() => null)
-      if (!this.valid(g, win) || win.webContents.getURL() !== url) return
+    if (!lmcAcademicUrl(url)) throw new Error('Invalid LMC navigation')
+    const g = this.generation
+    const viewer = this.openSourceWindow()
+    return (async () => {
+      await viewer.loadURL(url).catch(error => { if (!isAbortedNavigation(error)) throw error })
+      if (this.disposed || this.generation !== g || viewer.isDestroyed()) return
+      if (!assignment || viewer.webContents.getURL() !== url) return
+      const result = await viewer.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: lmcAssignmentPageInspection }]).catch(() => null)
+      if (this.disposed || this.generation !== g || viewer.isDestroyed() || viewer.webContents.getURL() !== url) return
       const dates = cleanLmcAssignmentDates(result)
       const { id, courseId } = assignment
       const module = this.state.modules[courseId]
@@ -727,7 +731,25 @@ export class LmcService implements AccountConsumer {
         assignmentDates: { opens: dates.opens ?? activity.assignmentDates?.opens ?? null, due: dates.due ?? activity.assignmentDates?.due ?? null }
       } : activity)
       this.moduleState(courseId, { activities })
+    })()
+  }
+  private openSourceWindow(): BrowserWindow {
+    const viewer = new BrowserWindow({
+      title: 'Learning Mall Core · 学校原页', width: 1180, height: 840, show: true,
+      autoHideMenuBar: true,
+      webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
     })
+    this.sourceWindows.add(viewer)
+    viewer.once('closed', () => { this.sourceWindows.delete(viewer) })
+    viewer.webContents.setWindowOpenHandler(({ url }) => { if (lmcSchoolUrl(url)) void viewer.loadURL(url).catch(() => {}); return { action: 'deny' } })
+    viewer.webContents.on('will-navigate', (event, url) => { if (!lmcSchoolUrl(url)) event.preventDefault() })
+    viewer.webContents.on('will-redirect', (event, url) => { if (!lmcSchoolUrl(url)) event.preventDefault() })
+    showSchoolLoginWindow(viewer)
+    return viewer
+  }
+  private closeSourceWindows(): void {
+    for (const viewer of this.sourceWindows) if (!viewer.isDestroyed()) viewer.destroy()
+    this.sourceWindows.clear()
   }
   async cancelAccountAutomation(): Promise<void> {
     this.credentialGeneration++
@@ -743,6 +765,7 @@ export class LmcService implements AccountConsumer {
   private reset(): void {
     this.generation++; this.credentialGeneration++; this.stopWatch(); this.cancelTicket('下载已取消。', true)
     this.closeAssignmentWindows()
+    this.closeSourceWindows()
     for (const item of this.items.values()) item.cancel()
     this.items.clear(); this.saved.clear(); this.routes.clear(); this.notificationRoutes.clear(); this.notificationOffset = 0; this.notificationReads.clear(); this.startingDownload = null; this.pending.clear(); this.tail = Promise.resolve()
     const win = this.win; this.win = null; win?.destroy()

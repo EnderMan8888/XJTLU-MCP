@@ -22,6 +22,7 @@ function academicUrl(raw: string): boolean {
 export class EbridgeService implements AccountConsumer {
   private school = session.fromPartition('persist:xjtlu-ebridge')
   private window: BrowserWindow | null = null
+  private sourceWindows = new Set<BrowserWindow>()
   private state = initialEbridgeState()
   private generation = 0
   private credentialGeneration = 0
@@ -176,6 +177,7 @@ export class EbridgeService implements AccountConsumer {
   private startLogin(manual: boolean): void {
     if (this.disposed) return
     this.stop()
+    this.closeSourceWindows()
     this.generation++; this.credentialGeneration++; this.routes.clear(); this.gradeRoutes.clear()
     const g = this.generation
     const previous = this.window
@@ -503,6 +505,10 @@ export class EbridgeService implements AccountConsumer {
     if (kind !== 'components' && kind !== 'records') throw new Error('请选择分项成绩或完整成绩记录。')
     if (this.pending) await this.pending
     if (!this.gradeRoutes.has(kind) && this.state.phase === 'connected') await this.loadGrades()
+    if (this.state.phase === 'connected' && this.window && !this.window.isDestroyed() && !this.watch) {
+      const url = this.gradeRoutes.get(kind) ?? this.routes.get('grades')
+      if (url && academicUrl(url)) { await this.openSourceWindow(url); return }
+    }
     await this.showLogin()
     const win = this.window, g = this.generation, url = this.gradeRoutes.get(kind) ?? this.routes.get('grades')
     if (url && academicUrl(url) && win && this.valid(g, win)) await win.loadURL(url)
@@ -526,10 +532,31 @@ export class EbridgeService implements AccountConsumer {
   }
   async openSource(view: EbridgeView): Promise<void> {
     if (view !== 'courses' && view !== 'timetable' && view !== 'exams' && view !== 'grades') throw new Error('请选择课程、课表、考试安排或成绩查询。')
-    if (schoolLoginAction(this.state.phase) || canRetrySchoolLogin(this.state.phase) || this.watch || this.pending) { await this.showLogin(); return }
-    await this.showLogin()
-    const url = this.routes.get(view)
-    if (url && this.window) await this.window.loadURL(url)
+    if (schoolLoginAction(this.state.phase) || canRetrySchoolLogin(this.state.phase) || this.watch || this.pending || !this.window || this.window.isDestroyed() || this.state.phase !== 'connected') {
+      await this.showLogin()
+      return
+    }
+    const url = this.routes.get(view) ?? EBRIDGE_ENTRY
+    await this.openSourceWindow(url)
+  }
+  private async openSourceWindow(url: string): Promise<void> {
+    if (this.disposed || !schoolUrl(url)) return
+    const viewer = new BrowserWindow({
+      title: '西浦官方页面 · eBridge', width: 1180, height: 820, show: true,
+      autoHideMenuBar: true,
+      webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
+    })
+    this.sourceWindows.add(viewer)
+    viewer.once('closed', () => { this.sourceWindows.delete(viewer) })
+    viewer.webContents.setWindowOpenHandler(({ url: next }) => { if (schoolUrl(next)) void viewer.loadURL(next).catch(() => {}); return { action: 'deny' } })
+    viewer.webContents.on('will-navigate', (event, next) => { if (!schoolUrl(next)) event.preventDefault() })
+    viewer.webContents.on('will-redirect', (event, next) => { if (!schoolUrl(next)) event.preventDefault() })
+    showSchoolLoginWindow(viewer)
+    await viewer.loadURL(url).catch(error => { if (!isAbortedNavigation(error)) throw error })
+  }
+  private closeSourceWindows(): void {
+    for (const viewer of this.sourceWindows) if (!viewer.isDestroyed()) viewer.destroy()
+    this.sourceWindows.clear()
   }
   async cancelAccountAutomation(): Promise<void> {
     this.credentialGeneration++
@@ -559,6 +586,7 @@ export class EbridgeService implements AccountConsumer {
     const win = this.window
     this.window = null
     win?.destroy()
+    this.closeSourceWindows()
     this.state = initialEbridgeState(); this.update({message:'eBridge 已断开；首页保存的学校账号保留。'})
     const clearCache = this.queueCache(async () => { await this.cache?.clear() }).catch(() => this.dropRestoredCache('清除本地缓存失败，请重试。'))
     const task = Promise.all([clearCache, this.school.clearStorageData().then(() => this.school.clearCache())])
@@ -566,5 +594,5 @@ export class EbridgeService implements AccountConsumer {
     this.disconnectTask = task
     return task
   }
-  dispose(): void { this.disposed = true; this.generation++; this.credentialGeneration++; this.stop(); this.routes.clear(); this.gradeRoutes.clear(); this.window?.destroy(); this.window = null }
+  dispose(): void { this.disposed = true; this.generation++; this.credentialGeneration++; this.stop(); this.routes.clear(); this.gradeRoutes.clear(); this.window?.destroy(); this.window = null; this.closeSourceWindows() }
 }

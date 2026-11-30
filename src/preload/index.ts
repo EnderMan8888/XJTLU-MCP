@@ -26,7 +26,10 @@ const bridge: CampusBridge = { mail: {
   }
 }, settings: {
   getAutoRelogin: () => ipcRenderer.invoke('settings:get-auto-relogin'),
-  setAutoRelogin: (service, enabled) => ipcRenderer.invoke('settings:set-auto-relogin', { service, enabled })
+  setAutoRelogin: (service, enabled) => ipcRenderer.invoke('settings:set-auto-relogin', { service, enabled }),
+  getConnectAllOnStartup: () => ipcRenderer.invoke('settings:get-connect-all-on-startup'),
+  setConnectAllOnStartup: enabled => ipcRenderer.invoke('settings:set-connect-all-on-startup', enabled),
+  connectAll: () => ipcRenderer.invoke('settings:connect-all')
 }, lmc: {
   getState: () => ipcRenderer.invoke('lmc:get-state'),
   connect: () => ipcRenderer.invoke('lmc:connect'),

@@ -35,6 +35,10 @@ export function App(): React.JSX.Element {
   const [mailArchiveNotice, setMailArchiveNotice] = useState('')
   const [account, setAccount] = useState<CredentialStatus | null>(null)
   const [autoRelogin, setAutoRelogin] = useState<AutoReloginSettings | null>(null)
+  const [connectAllOnStartup, setConnectAllOnStartup] = useState<boolean | null>(null)
+  const [savingStartup, setSavingStartup] = useState(false)
+  const [startupNotice, setStartupNotice] = useState('')
+  const [startupError, setStartupError] = useState('')
   const [savingRelogin, setSavingRelogin] = useState(false)
   const [reloginError, setReloginError] = useState('')
   const [action, setAction] = useState(false)
@@ -58,6 +62,8 @@ export function App(): React.JSX.Element {
     void api.account.getStatus().then((state) => { if (live) setAccount(state) }).catch(() => { if (live) setError('无法读取学校账号状态。') })
     void api.settings.getAutoRelogin().then((settings) => { if (live) setAutoRelogin(settings) })
       .catch(() => { if (live) setReloginError('无法读取自动重登设置。') })
+    void api.settings.getConnectAllOnStartup().then((enabled) => { if (live) setConnectAllOnStartup(enabled) })
+      .catch(() => { if (live) setStartupError('无法读取启动连接设置。') })
     return () => { live = false; stopAms(); stopAccount(); stopEbridge(); stopLibrary(); stopLmc(); stopMail() }
   }, [api])
 
@@ -72,6 +78,14 @@ export function App(): React.JSX.Element {
     try { setAutoRelogin(await api.settings.setAutoRelogin(service, enabled)) }
     catch { setReloginError('设置保存失败，请重试。') }
     finally { setSavingRelogin(false) }
+  }
+  const saveConnectAllOnStartup = async (enabled: boolean): Promise<void> => {
+    setSavingStartup(true)
+    setStartupError('')
+    setStartupNotice('')
+    try { setConnectAllOnStartup(await api.settings.setConnectAllOnStartup(enabled)) }
+    catch { setStartupError('设置保存失败，请重试。') }
+    finally { setSavingStartup(false) }
   }
   const modules = ams.moduleSnapshot
   const schoolConnections = [
@@ -134,6 +148,28 @@ export function App(): React.JSX.Element {
             </div>
             <CredentialPanel api={api?.account} disabled={false} onError={setError} />
           </section>
+          <section className="card account-card" aria-labelledby="startup-connect-heading">
+            <div className="account-intro">
+              <h2 id="startup-connect-heading">启动连接</h2>
+              <p>开启后，打开应用时自动连接 AMS、eBridge、图书馆、Learning Mall Core 和西浦邮箱；关闭时启动不自动连接任何服务。</p>
+            </div>
+            <label className="account-toggle-row">
+              <span className="account-setting-text">打开应用时自动连接全部服务<small>需要学校验证码或二次验证时，仍会在官方窗口提示你完成。</small></span>
+              <input type="checkbox" role="switch" checked={connectAllOnStartup ?? false}
+                disabled={connectAllOnStartup === null || savingStartup} onChange={event => void saveConnectAllOnStartup(event.target.checked)} />
+            </label>
+            <div className="account-archive-action">
+              <span role="status">{startupNotice}</span>
+              <button type="button" disabled={!api || action} onClick={() => {
+                if (api) void run(async () => {
+                  setStartupError('')
+                  await api.settings.connectAll()
+                  setStartupNotice('已开始连接并刷新全部服务。')
+                }, '刷新全部连接失败，请重试。')
+              }}>立即连接全部服务</button>
+            </div>
+            {startupError && <div className="notice error" role="alert">{startupError}</div>}
+          </section>
           <section className="card account-card" aria-labelledby="auto-relogin-heading">
             <div className="account-intro">
               <h2 id="auto-relogin-heading">会话过期后自动重登</h2>
@@ -154,7 +190,7 @@ export function App(): React.JSX.Element {
                 onChange={event => { const enabled = event.currentTarget.checked; if (api) void run(async () => { await api.mail.setSendEnabled(enabled) }, '无法更改邮件发送设置。') }} />
             </label>
             <label className="account-toggle-row">
-              <span className="account-setting-text">允许 Agent 提交 LMC 作业<small>仅在你明确要求时提交。LMC 重连后权限继续有效，重启应用需重新授权。</small></span>
+              <span className="account-setting-text">允许 Agent 提交 LMC 作业<small>仅在你明确要求时提交。重启应用需重新授权。</small></span>
               <input type="checkbox" role="switch" checked={lmc.submitEnabled} disabled={!api || action || !lmc.submitEnabled && lmc.phase !== 'connected'}
                 onChange={event => {
                   if (event.currentTarget.checked) lmcSubmitConsent.current?.showModal()
