@@ -190,7 +190,7 @@ export class LibraryService implements AccountConsumer {
         const matches=targets.filter(target=>target.id===id&&target.action===action)
         if(matches.length!==1||records.filter(record=>record.id===id).length!==1)throw new LibraryError('validation',`学校当前不允许这条预约${label}，请刷新预约记录。`)
         if(this.disposed||generation!==this.generation||this.login.read()?.token!==auth.token)throw new LibraryError('auth','学校账号或会话已变化，请重新查询预约。')
-        await this.request(matches[0].path,auth.token)
+        await this.request(matches[0].path,auth.token,matches[0].body)
         return {ok:true,message:`学校已确认${label}成功。`}
       }catch(error){
         return {ok:false,uncertain:error instanceof LibraryError&&error.kind==='uncertain',message:error instanceof LibraryError?error.message:`${label}未能完成，请核对我的预约。`}

@@ -83,25 +83,36 @@ it('uses school eligibility and the current account for temporary leave and chec
   assert.equal(result.records[1].returnBy,'2026-11-30 14:30')
   assert.match(result.records[1].status,/暂离/)
   assert.equal('uuid' in result.records[0],false)
-  assert.deepEqual(result.targets.map(x=>x.path),['seatOperation/tempLeave?resvId=1','reserve/endAhaed?uuid=fixture-reservation-a','reserve/endAhaed?uuid=fixture-reservation-b'])
+  assert.deepEqual(result.targets,[
+    {id:'1',action:'temporary_leave',path:'seatOperation/tempLeave',body:{resvId:1}},
+    {id:'1',action:'check_out',path:'reserve/endAhaed',body:{uuid:'fixture-reservation-a'}},
+    {id:'2',action:'check_out',path:'reserve/endAhaed',body:{uuid:'fixture-reservation-b'}}
+  ])
 })
 
-it('sends official seat actions as authenticated POSTs and reports an unclear response',async()=>{
-  const paths=['seatOperation/tempLeave?resvId=23','reserve/endAhaed?uuid=fixture-reservation-a']
-  for(const path of paths){
+it('sends seat action parameters as authenticated JSON POST bodies',async()=>{
+  const temporaryLeave={resvId:23},checkout={uuid:'fixture-reservation-a'}
+  const actions=[['seatOperation/tempLeave',temporaryLeave],['reserve/endAhaed',checkout]] as const
+  for(const [path,body] of actions){
     let calls=0
     await libraryRequest(async(url,init)=>{
       calls++
       assert.equal(url,`${LIBRARY_ORIGIN}/ic-web/${path}`)
       assert.equal(init.method,'POST')
-      assert.equal(init.body,undefined)
+      const headers=new Headers(init.headers)
+      assert.equal(headers.get('Content-Type'),'application/json')
+      assert.equal(headers.get('token'),'fixture-token')
+      assert.equal(init.body,JSON.stringify(body))
       return Response.json({code:0})
-    },path,'fixture-token')
+    },path,'fixture-token',body)
     assert.equal(calls,1)
   }
-  await assert.rejects(libraryRequest(async()=>{assert.fail('missing token')},paths[0]),{kind:'validation'})
-  await assert.rejects(libraryRequest(async()=>{assert.fail('unexpected query')},paths[0]+'&extra=1','fixture-token'),{kind:'validation'})
-  await assert.rejects(libraryRequest(async()=>new Response(null,{status:204}),paths[1],'fixture-token'),{kind:'uncertain'})
+  const neverFetch=async()=>assert.fail('invalid action should be rejected locally')
+  await assert.rejects(libraryRequest(neverFetch,'seatOperation/tempLeave','',temporaryLeave),{kind:'validation'})
+  await assert.rejects(libraryRequest(neverFetch,'reserve/endAhaed?uuid=fixture-reservation-a','fixture-token'),{kind:'validation'})
+  await assert.rejects(libraryRequest(neverFetch,'reserve/endAhaed','fixture-token',temporaryLeave),{kind:'validation'})
+  await assert.rejects(libraryRequest(neverFetch,'reserve/endAhaed','fixture-token',{...checkout,extra:1}),{kind:'validation'})
+  await assert.rejects(libraryRequest(async()=>new Response(null,{status:204}),'reserve/endAhaed','fixture-token',checkout),{kind:'uncertain'})
 })
 it('keeps queries within one floor and ignores completed bookings when checking availability',()=>{
   const query={floorId:2,date:'2026-11-17',start:'12:00',end:'22:00'}

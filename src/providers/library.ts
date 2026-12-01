@@ -12,6 +12,10 @@ export type LibraryFetcher = (url:string,init:RequestInit)=>Promise<Response>
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const regionSchema = z.object({id:count.positive(),name:z.string().trim().min(1).max(80),remainCount:count,totalCount:count})
 const campusSchema = z.object({name:z.enum(['SIP Campus','Taicang Campus']),children:z.array(z.unknown()).max(200)})
+const reservationId = z.union([count.positive(),z.string().regex(/^[1-9]\d{0,19}$/)])
+const reservationUuid = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/)
+const temporaryLeaveBody = z.object({resvId:reservationId}).strict()
+const checkOutBody = z.object({uuid:reservationUuid}).strict()
 export function parseLibraryFloors(payload:unknown):LibraryFloor[] {
   const parsed=z.object({code:z.literal(0),data:z.array(campusSchema).min(1).max(20)}).safeParse(payload)
   if(!parsed.success) throw new LibraryError('schema','没有读到完整的楼层数据，保留上次结果。')
@@ -35,10 +39,12 @@ export function retryAfter(value:string|null):number {
 }
 export async function libraryRequest(fetcher:LibraryFetcher,path:string,token='',body?:unknown):Promise<unknown> {
   const endpoint=path.split('?')[0]
-  const action=/^(?:seatOperation\/tempLeave\?resvId=[1-9]\d{0,19}|reserve\/endAhaed\?uuid=[a-zA-Z0-9_-]{1,100})$/.test(path)
+  // The school frontend passes its action parameters to axios.post as the JSON body.
+  const action=(path==='seatOperation/tempLeave' && temporaryLeaveBody.safeParse(body).success) ||
+    (path==='reserve/endAhaed' && checkOutBody.safeParse(body).success)
   const reserving=path==='reserve/seat' && body!==undefined
   const reading=['seatMenu','sysConfig/public','reserve','reserve/areaInfo','sysInfo','login/publicKey','reserve/resvInfo'].includes(endpoint)
-  if(!((reading && body===undefined) || (reserving && token) || (action && token && body===undefined)))throw new LibraryError('validation','不支持的图书馆操作。')
+  if(!((reading && body===undefined) || ((reserving || action) && token)))throw new LibraryError('validation','不支持的图书馆操作。')
   const writing=reserving||action
   const method=writing?'POST':'GET'
   let response:Response
@@ -71,7 +77,10 @@ export function reservationQuery(date:string,page=1):URLSearchParams {
   return new URLSearchParams({beginDate:date,endDate:date,page:String(page),pageNum:'100',needStatus:'0',orderKey:'gmt_create',orderModel:'desc'})
 }
 export const libraryReservationOperation = z.object({id:z.string().min(1).max(200),action:z.enum(LIBRARY_RESERVATION_ACTIONS)}).strict()
-export type LibraryReservationTarget = { id:string; path:string; action:LibraryReservationAction }
+export type LibraryReservationTarget = { id:string } & (
+  | { path:'seatOperation/tempLeave'; action:'temporary_leave'; body:z.infer<typeof temporaryLeaveBody> }
+  | { path:'reserve/endAhaed'; action:'check_out'; body:z.infer<typeof checkOutBody> }
+)
 export function parseLibraryReservations(payload:unknown, account?:number):{records:LibraryReservation[];targets:LibraryReservationTarget[];rawCount:number;count:number|null} {
   const parsed=z.object({code:z.literal(0),data:z.array(z.record(z.string(),z.unknown())).max(1000),count:z.number().int().nonnegative().optional()}).safeParse(payload)
   if(!parsed.success)throw new LibraryError('schema','预约记录格式有变化，请在学校原页核对。')
@@ -91,18 +100,19 @@ export function parseLibraryReservations(payload:unknown, account?:number):{reco
   const records=parsed.data.data.filter(r=>Number(r.classKind)===8).map((r,index):LibraryReservation=>{
     const id=text(r.resvId??r.uuid??r.id)||String(index)
     const availableActions:LibraryReservationAction[]=[]
-    const mask=Number(r.resvStatus), uuid=typeof r.uuid==='string'?r.uuid:''
-    const resvId=typeof r.resvId==='string'||Number.isSafeInteger(r.resvId)?text(r.resvId):''
-    if(account!==undefined && Number(r.appAccNo)===account && /^[1-9]\d{0,19}$/.test(resvId) && Number.isSafeInteger(mask) && mask>0 && !(mask&128)){
+    const mask=Number(r.resvStatus)
+    const resvId=reservationId.safeParse(r.resvId)
+    if(account!==undefined && Number(r.appAccNo)===account && resvId.success && Number.isSafeInteger(mask) && mask>0 && !(mask&128)){
       const device=Array.isArray(r.resvDevInfoList)?r.resvDevInfoList[0]:undefined
       const seatDevice=!device||typeof device==='object'&&Number(device.classKind)===8
       if(seatDevice && (mask&64) && !(mask&2048)){
         availableActions.push('temporary_leave')
-        targets.push({id,action:'temporary_leave',path:`seatOperation/tempLeave?resvId=${resvId}`})
+        targets.push({id,action:'temporary_leave',path:'seatOperation/tempLeave',body:{resvId:resvId.data}})
       }
-      if((r.endEarly===true||r.endEarly===1) && /^[a-zA-Z0-9_-]{1,100}$/.test(uuid)){
+      const uuid=reservationUuid.safeParse(r.uuid)
+      if((r.endEarly===true||r.endEarly===1) && uuid.success){
         availableActions.push('check_out')
-        targets.push({id,action:'check_out',path:`reserve/endAhaed?uuid=${uuid}`})
+        targets.push({id,action:'check_out',path:'reserve/endAhaed',body:{uuid:uuid.data}})
       }
     }
     const returnBy=mask&2048 ? formatTime(r.tempLeaveEndTime) : ''
