@@ -1,6 +1,6 @@
 # XJTLU-MCP · 校园信息中心
 
-TypeScript + Electron 桌面应用，聚合 AMS 出勤、eBridge 教务、图书馆选座预约、Learning Mall Core 和西浦邮箱，当前开发版提供 22 个 MCP 工具。
+TypeScript + Electron 桌面应用，聚合 AMS 出勤、eBridge 教务、图书馆选座预约、Learning Mall Core 和西浦邮箱，提供 23 个 MCP 工具。
 
 ## Learning Mall Core
 
@@ -30,7 +30,7 @@ Notification 展示标题、正文、时间和学校的已读状态，支持分�
 
 在 [Releases](https://github.com/EnderMan8888/XJTLU-MCP/releases) 下载 Windows x64 完整安装 EXE 或完整解压 ZIP。安装版可从开始菜单打开，解压版请完整解压后双击 `XJTLU-MCP.exe`。已有兼容安装时可以使用 Lite EXE 原地更新。每个包都提供 SHA-256 校验值。发布包未签名。
 
-安装版首次运行时可选择目录和是否创建桌面快捷方式。升级会沿用已登记的安装目录。受保护目录会通过 Windows UAC 请求程序文件操作权限。使用解压版的用户应先从托盘退出工作台，再完整解压新版。学校账号、会话和已启用的本机缓存保存在同一 Windows 用户的 `%APPDATA%\XJTLU-MCP-AMS`。安装版可通过 Windows「已安装的应用」卸载，程序目录中的 `Uninstall.exe` 也可用于卸载。卸载时可选择是否保留本机数据。详情见 [v3.4.1 发布说明](releases/v3.4.1.md)。
+安装版首次运行时可选择目录和是否创建桌面快捷方式。升级会沿用已登记的安装目录。受保护目录会通过 Windows UAC 请求程序文件操作权限。使用解压版的用户应先从托盘退出工作台，再完整解压新版。学校账号、会话和已启用的本机缓存保存在同一 Windows 用户的 `%APPDATA%\XJTLU-MCP-AMS`。安装版可通过 Windows「已安装的应用」卸载，程序目录中的 `Uninstall.exe` 也可用于卸载。卸载时可选择是否保留本机数据。详情见 [v3.4.2 发布说明](releases/v3.4.2.md)。
 
 首页和侧栏均可进入「账号与设置」。AMS、eBridge、图书馆、LMC 和西浦邮箱可分别开启会话过期后的自动重登，默认关闭。普通课表查询继续使用缓存。邮箱检测到会话过期后会尝试恢复连接，登录成功后继续读取邮件。
 

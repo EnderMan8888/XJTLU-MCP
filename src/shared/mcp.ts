@@ -28,6 +28,7 @@ export interface McpBridge {
 }
 export const MCP_TOOLS = {
   get_connection_status: 'AMS、eBridge、图书馆、LMC 和西浦邮箱的连接与登录状态',
+  reconnect_source: '自动重试连接指定的学校服务',
   refresh_source: '刷新指定学校服务',
   get_modules: 'eBridge 当前学年的课程列表',
   get_timetable: '指定日期的课程、时间、教室和教学组',
@@ -48,6 +49,6 @@ export const MCP_TOOLS = {
   upload_lmc_assignment: '上传本机文件到 LMC 作业编辑页，开启权限后可按要求直接提交',
   get_email_list: '分页读取西浦邮箱的收件箱或已发送邮件',
   get_email_information: '按邮件 ID 或主题读取邮件正文',
-  send_email: '发送邮件，可添加本机附件，需先在桌面应用开启'
+  send_email: '发送或查询邮件发送状态，可添加本机附件，需先在桌面应用开启'
 } as const
 

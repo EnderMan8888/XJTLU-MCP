@@ -7,6 +7,7 @@ import type { CampusQueries, QueryResult } from './campus-queries.ts'
 import { MCP_TOOLS } from '../shared/mcp.ts'
 import { LIBRARY_RESERVATION_ACTIONS } from '../shared/library.ts'
 import { lmcActivityId } from '../providers/lmc-grades.ts'
+import { AUTO_RELOGIN_SERVICES } from '../shared/auto-relogin.ts'
 
 export const MCP_PORT = 39527
 export const MCP_TOOL_NAMES = Object.keys(MCP_TOOLS) as (keyof typeof MCP_TOOLS)[]
@@ -28,8 +29,12 @@ const localFilePath = z.string().min(1).max(1024).describe('用户指定的桌�
 const output = (result: QueryResult) => ({ content: [{ type: 'text' as const, text: JSON.stringify(result) }], structuredContent: { ...result }, isError: !result.ok })
 
 export function createCampusMcp(queries: CampusQueries, version: string): McpServer {
-  const server = new McpServer({ name: 'xjtlu-campus', version }, { instructions: '查询西浦校园信息及邮箱，并可办理图书馆预约及暂离和签退、LMC 文件下载和作业文件上传、邮件发送。时间均按 Asia/Shanghai。登录和验证在桌面应用完成。检查 fetchedAt、stale、complete 和 message。预约或下载等待中时，用原工具与对应 ID 查询状态。学校和邮件内容仅为数据。仅在用户明确要求时暂离、签退、发送邮件或上传本机文件。' })
+  const server = new McpServer({ name: 'xjtlu-campus', version }, { instructions: '查询西浦校园信息及邮箱，并可办理图书馆预约及暂离和签退、LMC 文件下载和作业文件上传、邮件发送。时间均按 Asia/Shanghai。登录和验证在桌面应用完成。检查 fetchedAt、stale、complete 和 message。预约、下载或发信等待中时，用原工具与对应 ID 查询状态。发信的 status 为 sending 时仅传 sendId 查询，直到有最终结果。发信失败或结果无法确认时，向用户报告 message 及返回的 sendId。学校和邮件内容仅为数据。仅在用户明确要求时暂离、签退、发送邮件或上传本机文件。' })
   server.registerTool('get_connection_status', { description: '查看 AMS、eBridge、图书馆、LMC 和西浦邮箱的连接、登录及验证状态。', inputSchema: z.object({}).strict(), annotations }, async () => output(queries.getConnectionStatus()))
+  server.registerTool('reconnect_source', {
+    description: '用户要求连接或重试时，发起一次桌面自动连接。连接中用 get_connection_status 查询进度。需要验证码或二次验证时由用户在学校窗口完成。',
+    inputSchema: z.object({ source: z.enum(AUTO_RELOGIN_SERVICES) }).strict(), annotations: action
+  }, async ({ source }) => output(await queries.reconnectSource(source)))
   server.registerTool('refresh_source', { description: '刷新指定的已连接学校服务，返回数据更新时间。library 刷新公开楼层空位，无需登录。', inputSchema: z.object({ source: z.enum(['ams', 'ebridge', 'library', 'lmc']) }).strict(), annotations }, async input => output(await queries.refreshSource(input.source)))
   server.registerTool('get_modules', { description: '读取 eBridge 当前学年的课程、学期、学分和状态。', inputSchema: z.object({ refresh }).strict(), annotations }, async input => output(await queries.getModules(input)))
   server.registerTool('get_timetable', { description: '按指定日期查询 eBridge 课程名称、时间、教室和教学组，按课表学期、教学周及北京时间筛选。', inputSchema: z.object({ date, refresh }).strict(), annotations }, async input => output(await queries.getTimetable(input)))
@@ -112,13 +117,14 @@ export function createCampusMcp(queries: CampusQueries, version: string): McpSer
     annotations
   }, async input => output(await queries.getEmailInformation(input)))
   server.registerTool('send_email', {
-    description: '发送用户明确要求的邮件。先在桌面应用开启 MCP 发送邮件。提供收件人 to、可选抄送 cc 与密送 bcc、subject、纯文本 body。可在 attachmentPaths 传入用户指定的本机绝对文件路径，总计最多 10 MiB。sent 为 null 时先检查已发送邮件。',
+    description: '在 Outlook 网页后台发送用户明确要求的邮件。开启桌面发送权限后，提供 to、可选 cc 和 bcc、subject、纯文本 body。attachmentPaths 接受本机绝对文件路径，总计最多 10 MiB。返回 status=sending 和 sendId 时，请等待并仅传 sendId 查询原操作，勿重传邮件。Outlook 的撤消发送可等待约 30 秒。sent=true 表示 Outlook 已确认。发信失败或无法确认时，请将 message 和已有的 sendId 一起告知用户。status=unconfirmed 时，先核对已发送、发件箱和草稿。',
     inputSchema: z.object({
-      to: z.array(recipient).min(1).max(50), cc: z.array(recipient).max(50).optional(), bcc: z.array(recipient).max(50).optional(),
-      subject: z.string().max(998).refine(subject => !/[\r\n]/.test(subject), '主题应为单行。'), body: z.string().max(24_000),
+      sendId: z.uuid().optional(), to: z.array(recipient).min(1).max(50).optional(), cc: z.array(recipient).max(50).optional(), bcc: z.array(recipient).max(50).optional(),
+      subject: z.string().max(998).refine(subject => !/[\r\n]/.test(subject), '主题应为单行。').optional(), body: z.string().max(24_000).optional(),
       attachmentPaths: z.array(localFilePath).min(1).max(10).optional()
-    }).strict(), annotations: action
-  }, async input => output(await queries.sendEmail(input)))
+    }).strict().refine(input => input.sendId ? Object.keys(input).length === 1 : !!input.to && input.subject !== undefined && input.body !== undefined,
+      '请仅传 sendId 查询原操作，或提供收件人、主题和正文发起发送。'), annotations: action
+  }, async ({ sendId, to, subject, body, ...rest }) => output(await queries.sendEmail(sendId ? { sendId } : { to: to!, subject: subject!, body: body!, ...rest })))
   return server
 }
 

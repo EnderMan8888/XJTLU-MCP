@@ -17,50 +17,42 @@ it('projects Exchange lists and details, retaining false and empty values', asyn
   assert.equal((await mail.get('mail-demo')).body, '')
   const malformed = new OutlookMail(async () => success({ RootFolder: { TotalItemsInView: 5, IncludesLastItemInRange: true } }))
   await assert.rejects(() => malformed.list('inbox', 0, 20), { code: 'mail_invalid_response' })
+  assert.deepEqual(await malformed.list('inbox', 5, 20), { folder: 'inbox', messages: [], total: 5, nextOffset: null })
+  const mixed = new OutlookMail(async () => success({ RootFolder: {
+    Items: [item, { ItemId: { Id: 'other-item', ChangeKey: null }, From: { Mailbox: null }, IsRead: false }],
+    IncludesLastItemInRange: true, TotalItemsInView: 2, IndexedPagingOffset: null
+  } }))
+  const mixedPage = await mixed.list('sentitems', 0, 20)
+  assert.equal(mixedPage.messages.length, 2)
+  assert.deepEqual(mixedPage.messages[1], { id: 'other-item', subject: '', from: null, receivedAt: null, sentAt: null, isRead: false, hasAttachments: null })
 })
 
-it('submits all recipient classes and requires an Exchange success response', async () => {
-  const input = { to: ['to@example.com'], cc: ['cc@example.com'], bcc: ['bcc@example.com'], subject: 'Demo', body: 'Example' }
-  const mail = new OutlookMail(async (action, payload) => {
-    assert.equal(action, 'CreateItem')
-    const { Body: body } = payload as { Body: { MessageDisposition: string; Items: Record<string, { EmailAddress: string }[]>[] } }
-    assert.equal(body.MessageDisposition, 'SendAndSaveCopy')
-    assert.deepEqual([body.Items[0].ToRecipients, body.Items[0].CcRecipients, body.Items[0].BccRecipients].map(list => list[0].EmailAddress),
-      ['to@example.com', 'cc@example.com', 'bcc@example.com'])
-    return success({})
+it('recovers an unreadable full Sent Items page without skipping messages', async () => {
+  const messages = Array.from({ length: 35 }, (_, i) => ({ ...item, ItemId: { Id: `mail-${i}` } }))
+  const requests: [number, number][] = []
+  const mail = new OutlookMail(async (_action, payload) => {
+    const { Offset: offset, MaxEntriesReturned: limit } = (payload as { Body: { Paging: { Offset: number; MaxEntriesReturned: number } } }).Body.Paging
+    requests.push([offset, limit])
+    const items = messages.slice(offset, offset + limit)
+    return success({ RootFolder: { Items: items, TotalItemsInView: messages.length, IncludesLastItemInRange: items.length < limit ? true : undefined } })
   })
-  await mail.send(input)
-  const ambiguous = new OutlookMail(async () => ({}))
-  await assert.rejects(() => ambiguous.send(input), { code: 'delivery_unknown' })
+  const first = await mail.list('sentitems', 0, 20)
+  assert.equal(first.nextOffset, 20)
+  assert.equal(first.messages.length, 20)
+  const last = await mail.list('sentitems', first.nextOffset!, 15)
+  assert.equal(last.nextOffset, null)
+  assert.deepEqual([...first.messages, ...last.messages].map(message => message.id), messages.map(message => message.ItemId.Id))
+  assert.deepEqual(requests, [[0, 20], [0, 100], [20, 15], [20, 100]])
 })
 
-it('sends attachments only after Exchange confirms the file on the draft', async () => {
-  const input = { to: ['to@example.com'], subject: 'Demo', body: 'Example' }
-  const bytes = Buffer.from('sample')
-  const attachment = { name: 'example.txt', bytes }
-  const actions: string[] = []
-  let uploadSucceeded = false
-  const mail = new OutlookMail(async (action, payload) => {
-    actions.push(action)
-    const body = (payload as { Body: { MessageDisposition?: string; Items?: { Attachments: { Content: string }[] }[]; ItemIds?: { Id: string; ChangeKey: string }[] } }).Body
-    if (action === 'CreateItem') {
-      assert.equal(body.MessageDisposition, 'SaveOnly')
-      assert.equal(body.Items?.[0].Attachments[0].Content, bytes.toString('base64'))
-      return success({ Items: [item] })
-    }
-    if (action === 'GetItem') {
-      const Attachments = uploadSucceeded ? [{ Name: attachment.name, Size: bytes.length }] : []
-      return success({ Items: [{ ...item, ItemId: { ...item.ItemId, ChangeKey: 'fresh' }, Attachments }] })
-    }
-    assert.equal(action, 'SendItem')
-    assert.equal(body.ItemIds?.[0].ChangeKey, 'fresh')
-    return success({})
-  })
-  await assert.rejects(() => mail.send(input, [attachment]), { code: 'mail_attachment_unverified' })
-  assert.deepEqual(actions.splice(0), ['CreateItem', 'GetItem'])
-  uploadSucceeded = true
-  await mail.send(input, [attachment])
-  assert.deepEqual(actions, ['CreateItem', 'GetItem', 'SendItem'])
+it('stops at the known total when the final page fills exactly and Exchange reports more', async () => {
+  const mail = new OutlookMail(async () => success({ RootFolder: { Items: [item], TotalItemsInView: 35, IndexedPagingOffset: 35, IncludesLastItemInRange: false } }))
+  assert.equal((await mail.list('sentitems', 34, 1)).nextOffset, null)
+})
+
+it('keeps the Exchange response code for rejected mailbox reads', async () => {
+  const mail = new OutlookMail(async () => success({ ResponseClass: 'Error', ResponseCode: 'ErrorInvalidOperation' }))
+  await assert.rejects(() => mail.list('sentitems', 0, 20), { code: 'mail_rejected', message: /ErrorInvalidOperation/ })
 })
 
 it('identifies the signed-in Inbox and requests HTML only for a formatted message', async () => {

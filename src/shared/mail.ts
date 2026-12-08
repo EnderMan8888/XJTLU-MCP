@@ -1,5 +1,8 @@
 import type { ConnectionPhase } from './ams.ts'
 
+export const OUTLOOK_SEND_CONFIRM_MS = 38_000
+export const OUTLOOK_SEND_TIMEOUT_MS = 75_000
+
 export type MailFolder = 'inbox' | 'sentitems'
 export type MailLogin = 'campus' | 'manual'
 export interface MailListInput { folder?: MailFolder; offset?: number; limit?: number }

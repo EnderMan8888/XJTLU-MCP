@@ -2,11 +2,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { session, type BrowserWindow } from 'electron'
 import { createCampusMailWindow } from './campus-mail-window'
+import { sendWithOutlookPage } from './outlook-compose'
 import { SCHOOL_MANUAL_LOGIN_MESSAGE, showSchoolLoginWindow } from './school-login-window'
 import { CAMPUS_MAIL_URL, mailOrigins } from '../security/mail-navigation'
 import { buildCampusMailLoginScript, buildMicrosoftMailAccountScript, isCampusMailLoginPage, isMicrosoftMailLoginPage, microsoftMailAddress } from '../security/mail-login'
 import { buildAutomaticLoginScript, buildLoginInspectionScript, isAuthenticationOrigin, isCredentialPage, SCHOOL_VERIFICATION_MESSAGE } from '../security/login-policy'
-import { initialMailState, type MailFolder, type MailHistory, type MailLogin, type MailListInput, type MailLookup, type MailMessage, type MailState, type OutgoingMail } from '../shared/mail'
+import { initialMailState, OUTLOOK_SEND_TIMEOUT_MS, type MailFolder, type MailHistory, type MailLogin, type MailListInput, type MailLookup, type MailMessage, type MailState, type OutgoingMail } from '../shared/mail'
 import type { AccountService } from '../services/account-service'
 import type { MailArchive } from '../infrastructure/mail-archive'
 import { mailAttachmentLimit, readUploadFile, UploadFileError, type UploadFile } from '../infrastructure/upload-file'
@@ -317,18 +318,17 @@ export class MailService {
     return null
   }
 
-  private async request(action: MailAction, payload: object, scope = this.sessionScope): Promise<unknown> {
+  private async request(action: MailAction, payload: object, scope = this.sessionScope, operation?: AbortSignal): Promise<unknown> {
     await this.reset
     const current = await this.findSession(scope.signal)
     if (!current) throw loginNeeded()
-    return this.requestFrom(current, scope, action, payload)
+    return this.requestFrom(current, scope, action, payload, operation)
   }
 
-  private async requestFrom(current: MailboxSession, scope: AbortController, action: MailAction, payload: object): Promise<unknown> {
+  private async requestFrom(current: MailboxSession, scope: AbortController, action: MailAction, payload: object, operation?: AbortSignal): Promise<unknown> {
     scope.signal.throwIfAborted()
-    if ((action === 'CreateItem' || action === 'SendItem') && !this.state.sendEnabled) throw sendingDisabled()
     const { origin, canary, cookieHeader } = current
-    const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(12_000)])
+    const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(12_000), ...(operation ? [operation] : [])])
     const response = await this.school.fetch(`${origin}/owa/service.svc?action=${action}`, {
       method: 'POST', credentials: 'include', redirect: 'manual', signal,
       // The main-process request has no first-party page context. Forward only
@@ -367,7 +367,8 @@ export class MailService {
         } else if (this.state.phase === 'idle' || this.state.phase === 'error') {
           this.update({ phase: 'manual-login-required', message: failure.message, sendEnabled: false })
         }
-      } else if (this.state.phase !== 'authenticating' && ['mail_network_error', 'mail_http_error', 'mail_invalid_response', 'mail_access_denied'].includes(failure.code)) {
+      } else if (this.state.phase !== 'authenticating' && !(this.state.phase === 'connected' && failure.code === 'mail_invalid_response') &&
+        ['mail_network_error', 'mail_http_error', 'mail_invalid_response', 'mail_access_denied'].includes(failure.code)) {
         this.update({ phase: 'error', message: failure.message })
       }
       throw failure
@@ -520,6 +521,13 @@ export class MailService {
     if (this.sending) throw new MailError('mail_busy', '上一封邮件仍在发送，请等待结果。')
     this.sending = true
     const scope = this.sessionScope
+    const deadline = Date.now() + OUTLOOK_SEND_TIMEOUT_MS
+    const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(OUTLOOK_SEND_TIMEOUT_MS)])
+    const authorize = () => {
+      if (scope.signal.aborted) throw sessionChanged()
+      if (!this.state.sendEnabled) throw sendingDisabled()
+      if (signal.aborted) throw new MailError('mail_compose_timeout', 'Outlook 写信操作等待超时。')
+    }
     try {
       const attachments: UploadFile[] = []
       const names = new Set<string>()
@@ -533,9 +541,34 @@ export class MailService {
         attachments.push(file)
         remaining -= file.bytes.length
       }
-      if (scope.signal.aborted) throw sessionChanged()
-      const outlook = new OutlookMail((action, payload) => this.request(action, payload, scope))
-      await this.readOnce(() => outlook.send(message, attachments))
+      const recipients = (addresses: string[] = []) => [...new Set(addresses.map(address => address.toLowerCase()))].sort()
+      const sameRecipients = (actual: MailMessage['to'], expected: string[]) =>
+        actual.every(item => item?.address) && JSON.stringify(recipients(actual.map(item => item!.address!))) === JSON.stringify(expected)
+      const draft = { ...message, to: recipients(message.to), cc: recipients(message.cc), bcc: recipients(message.bcc) }
+      const plain = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trimEnd()
+      await this.readOnce(async () => {
+        await this.reset
+        authorize()
+        const session = await this.findSession(scope.signal)
+        if (!session) throw loginNeeded()
+        const outlook = new OutlookMail((action, payload) => this.request(action, payload, scope, signal))
+        const before = new Set((await outlook.list('sentitems', 0, 20)).messages.map(row => row.id))
+        await sendWithOutlookPage(draft, attachments, { session: this.school, origin: session.origin, signal, deadline, authorize,
+          confirmSent: async since => {
+            try {
+              const { messages } = await outlook.list('sentitems', 0, 20)
+              for (const row of messages) {
+                const time = Date.parse(row.sentAt ?? row.receivedAt ?? '')
+                if (before.has(row.id) || row.subject !== draft.subject || !Number.isFinite(time) || time < since - 5000) continue
+                const detail = await outlook.get(row.id)
+                if (sameRecipients(detail.to, draft.to) && sameRecipients(detail.cc, draft.cc) && sameRecipients(detail.bcc, draft.bcc) &&
+                  plain(detail.body) === plain(draft.body) && (!attachments.length || detail.hasAttachments === true)) return true
+              }
+            } catch { /* A missing readback does not authorize another send. */ }
+            return false
+          }
+        })
+      })
     }
     catch (error) {
       if (error instanceof MailError && error.code === 'not_connected') void this.reconnect()

@@ -371,8 +371,14 @@ it('LMC grades tool keeps the course report separate from a submission grade', a
 it('authenticates and calls all workbook tools through the official client', async t => {
   const f = fixture(), token = 'a'.repeat(64)
   const savePath = 'C:/Downloads/Example.pdf'
+  let loginAttempts = 0
+  const queries = new CampusQueries(f.sources, () => now, undefined, {
+    ebridge: async () => { loginAttempts++; f.ebridge.phase = 'authenticating' }
+  })
   let sendEnabled = false
   let sentCount = 0
+  let finishMail!: () => void
+  const receipt = new Promise<void>(resolve => { finishMail = resolve })
   f.sources.mail = {
     getState: () => ({ ...initialMailState, phase: 'connected', message: 'Demo connected', sendEnabled }),
     async list(input) { assert.equal(input.folder, 'inbox'); return { messages: [{ id: 'demo-id', subject: 'Demo' }], nextOffset: null } },
@@ -381,6 +387,7 @@ it('authenticates and calls all workbook tools through the official client', asy
       if (!sendEnabled) throw new MailError('send_disabled', 'Sending is disabled')
       assert.deepEqual(input, { to: ['to@example.com'], cc: ['cc@example.com'], bcc: ['bcc@example.com'], subject: 'Demo', body: 'Demo body', attachmentPaths: [savePath] })
       sentCount++
+      await receipt
     }
   }
   f.library.booking.phase = f.lmc.phase = 'connected'
@@ -390,14 +397,14 @@ it('authenticates and calls all workbook tools through the official client', asy
     { code: 'DEMO102', title: 'Previous', year: '2025/26', semester: 'SEM1', credits: '5', status: '' }
   ]
   t.after(() => (f.sources.library.agentBookings as AgentBookings).reset())
-  const server = await startCampusMcp(f.queries, token, '1.0.0', 0)
+  const server = await startCampusMcp(queries, token, '1.0.0', 0)
   t.after(() => server.close())
   const client = await connect(server.url, token)
   t.after(() => client.close())
   const tools = await client.listTools()
   assert.deepEqual(tools.tools.map(tool => tool.name), [...MCP_TOOL_NAMES])
-  assert.equal(tools.tools.length, 22)
-  assert.deepEqual(tools.tools.filter(tool => !tool.annotations?.readOnlyHint).map(tool => tool.name), ['reserve_library_seat', 'operate_library_reservation', 'download_lmc_file', 'upload_lmc_assignment', 'send_email'])
+  assert.equal(tools.tools.length, 23)
+  assert.deepEqual(tools.tools.filter(tool => !tool.annotations?.readOnlyHint).map(tool => tool.name), ['reconnect_source', 'reserve_library_seat', 'operate_library_reservation', 'download_lmc_file', 'upload_lmc_assignment', 'send_email'])
   async function call(name: typeof MCP_TOOL_NAMES[number], args: Record<string, unknown> = {}) {
     const result = await client.callTool({ name, arguments: args })
     assert.equal(result.isError, false, name)
@@ -406,6 +413,18 @@ it('authenticates and calls all workbook tools through the official client', asy
     return result.structuredContent as { complete: boolean; data: Record<string, any> }
   }
   for (const name of ['get_connection_status', 'get_timetable', 'get_exams', 'get_attendance_summary', 'get_attendance_records'] as const) await call(name)
+  f.ebridge.phase = 'manual-login-required'
+  const reconnect = await call('reconnect_source', { source: 'ebridge' })
+  assert.equal(reconnect.complete, false)
+  assert.deepEqual(reconnect.data, { phase: 'authenticating', connected: false, started: true })
+  assert.equal((await call('reconnect_source', { source: 'ebridge' })).data.started, false)
+  f.ebridge.phase = 'verification-required'
+  const verification = await client.callTool({ name: 'reconnect_source', arguments: { source: 'ebridge' } })
+  assert.equal(verification.isError, true)
+  assert.match(String((verification.structuredContent as { message?: string } | undefined)?.message), /学校窗口完成验证/)
+  f.ebridge.phase = 'connected'
+  assert.equal((await call('reconnect_source', { source: 'ebridge' })).data.started, false)
+  assert.equal(loginAttempts, 1)
   assert.equal((await call('get_modules')).data.modules.length, 1)
   assert.equal((await call('get_grades')).data.componentMarks[0].components[0].mark, '0')
   assert.equal((await call('get_grades', { scope: 'all' })).data.records.length, 2)
@@ -504,8 +523,38 @@ it('authenticates and calls all workbook tools through the official client', asy
   assert.equal((disabled.structuredContent as Record<string, unknown>)?.code, 'send_disabled')
   assert.equal(sentCount, 0)
   sendEnabled = true
-  assert.equal((await call('send_email', outgoing)).data.sent, true)
+  const queued = await call('send_email', outgoing)
+  assert.equal(queued.complete, false)
+  assert.equal(queued.data.status, 'sending')
+  assert.equal(queued.data.sent, null)
+  const { sendId } = queued.data
+  assert.equal((await call('send_email', { sendId })).data.status, 'sending')
+  const duplicate = await client.callTool({ name: 'send_email', arguments: outgoing })
+  assert.equal((duplicate.structuredContent as Record<string, unknown>).code, 'mail_busy')
+  assert.equal((await client.callTool({ name: 'send_email', arguments: { sendId, ...outgoing } })).isError, true)
+  sendEnabled = false
+  finishMail()
+  assert.equal((await call('send_email', { sendId })).data.sent, true)
   assert.equal(sentCount, 1)
+
+  sendEnabled = true
+  f.sources.mail.send = async () => { throw new MailError('mail_body_unverified', 'Outlook 写信页的正文与请求不一致，邮件未发出。') }
+  const stopped = await call('send_email', outgoing)
+  const failure = await client.callTool({ name: 'send_email', arguments: { sendId: stopped.data.sendId } })
+  const failureResult = failure.structuredContent as Record<string, unknown>
+  assert.equal(failure.isError, true)
+  assert.equal(failureResult.code, 'mail_body_unverified')
+  assert.equal(failureResult.message, 'Outlook 写信页的正文与请求不一致，邮件未发出。')
+  assert.deepEqual(failureResult.data, { sendId: stopped.data.sendId, status: 'failed', sent: false })
+
+  f.sources.mail.send = async () => { throw new MailError('delivery_unknown', 'Outlook did not confirm') }
+  const waiting = await call('send_email', outgoing)
+  const unclear = await client.callTool({ name: 'send_email', arguments: { sendId: waiting.data.sendId } })
+  assert.equal(unclear.isError, true)
+  assert.deepEqual((unclear.structuredContent as Record<string, unknown>).data, { sendId: waiting.data.sendId, status: 'unconfirmed', sent: null })
+  queries.invalidate()
+  const missing = await client.callTool({ name: 'send_email', arguments: { sendId } })
+  assert.equal((missing.structuredContent as Record<string, unknown>).code, 'mail_send_not_found')
 })
 
 it('MCP rejects unauthenticated, cross-origin, rebinding, oversized, and credential-in-URL requests', async t => {

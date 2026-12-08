@@ -174,7 +174,7 @@ export class EbridgeService implements AccountConsumer {
     void this.tick(g, win)
   }
 
-  private startLogin(manual: boolean): void {
+  private startLogin(manual: boolean, retryLoad = !manual): void {
     if (this.disposed) return
     this.stop()
     this.closeSourceWindows()
@@ -204,7 +204,14 @@ export class EbridgeService implements AccountConsumer {
       } else void this.tick(g, win)
     })
     void win.loadURL(EBRIDGE_ENTRY).catch(error => {
-      if (!isAbortedNavigation(error) && this.valid(g, win) && this.watch && this.state.phase !== 'verification-required') this.loginFailed('eBridge 页面加载失败，请检查网络。', false)
+      if (isAbortedNavigation(error) || !this.valid(g, win) || !this.watch || this.state.phase === 'verification-required') return
+      const code = error instanceof Error && 'code' in error ? error.code : null
+      if (retryLoad && !this.manual && !this.submitted &&
+        ['ERR_NETWORK_CHANGED', 'ERR_TIMED_OUT', 'ERR_CONNECTION_TIMED_OUT', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_RESET'].includes(String(code))) {
+        this.startLogin(false, false)
+        return
+      }
+      this.loginFailed('eBridge 页面加载失败，请检查网络。', false)
     })
   }
 
@@ -233,7 +240,8 @@ export class EbridgeService implements AccountConsumer {
           if (!this.valid(g, win) || credentialGeneration !== this.credentialGeneration) return
           if (switched === 'verification-required') this.attention(SCHOOL_VERIFICATION_MESSAGE)
           else if (switched === 'switched-account') this.update({ message: '正在切换到可输入账号的学校登录页…' })
-          else if (switched !== 'wrong-page' && switched !== 'waiting') this.loginFailed('学校认证页未能自动切换账号。')
+          else if (switched === 'waiting' || switched === 'wrong-page') this.switchRequested = false
+          else this.loginFailed('学校认证页未能自动切换账号。')
           return
         }
         this.submitted = true
@@ -244,7 +252,8 @@ export class EbridgeService implements AccountConsumer {
         if (!this.valid(g, win) || credentialGeneration !== this.credentialGeneration) return
         if (result === 'verification-required') this.attention(SCHOOL_VERIFICATION_MESSAGE)
         else if (result === 'submitted' || result === 'already-submitted') this.update({ message: '已自动提交学校登录，正在等待 eBridge…' })
-        else if (result !== 'cancelled' && result !== 'wrong-page') this.loginFailed('学校登录表单未能自动提交。')
+        else if (result === 'waiting' || result === 'form-unavailable' || result === 'wrong-page') this.submitted = false
+        else if (result !== 'cancelled') this.loginFailed('学校登录表单未能自动提交。')
         return
       }
       if (!url.startsWith(EBRIDGE_ORIGIN + '/')) return

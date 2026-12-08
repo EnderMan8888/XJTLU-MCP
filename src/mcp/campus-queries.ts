@@ -1,4 +1,5 @@
-import type { AmsState, ConnectionPhase } from '../shared/ams.ts'
+import { randomUUID } from 'node:crypto'
+import { canRetrySchoolLogin, type AmsState, type ConnectionPhase } from '../shared/ams.ts'
 import type { EbridgeState } from '../shared/ebridge.ts'
 import type { AgentBooking, LibraryBookingResult, LibraryReservation, LibraryReservationAction, LibrarySeat, LibraryState, SeatSearch, SeatSelection } from '../shared/library.ts'
 import type { ModuleAttendanceSnapshot } from '../shared/modules.ts'
@@ -45,10 +46,19 @@ export interface CampusSources {
   }
 }
 export type CampusSource = Exclude<keyof CampusSources, 'mail'>
+type CampusConnectionSource = keyof CampusSources
 export interface SeatWindowInput { floorId: number; date?: string; start?: string; end?: string }
 export type ReserveSeatInput = { requestId: string } | (SeatWindowInput & ({ seatId: number } | { seatNumber: string }) & { title?: string; memo?: string })
 type LmcCourseDownload = { courseId: string; savePath?: string } & ({ fileId: string } | { fileName: string; folderId?: string; path?: string })
 export type LmcDownloadInput = { downloadId: string } | LmcCourseDownload | { notificationId: string; fileId: string; savePath?: string }
+type MailSendInput = OutgoingMail | { sendId: string }
+interface MailSendRecord {
+  id: string
+  status: 'sending' | 'sent' | 'failed' | 'unconfirmed'
+  code: string | null
+  message: string | null
+  updatedAt: number
+}
 export interface QueryResult {
   ok: boolean
   code: string | null
@@ -69,6 +79,7 @@ function validDate(date: string): boolean {
 // Error descriptions can contain upstream URLs. Never forward session links.
 const safeMessage = (message: string | null): string | null => message?.replace(/https?:\/\/[^\s<>]+/gi, '[学校链接]') ?? null
 const calendarIssue = (message: string | null): string | null => message === '所选日期不在校历教学日内。' ? null : message
+const canConnect = (phase: ConnectionPhase): boolean => phase === 'idle' || canRetrySchoolLogin(phase)
 const semesterNumber = (period: string): number | null => Number(period.trim().match(/^(?:SEM(?:ESTER)?\s*)?([12])$/i)?.[1]) || null
 const yearKey = (year: string): string => year.trim().replace(/^(20\d{2})\/20(\d{2})$/, '$1/$2')
 
@@ -87,13 +98,17 @@ export class CampusQueries {
   private pending = new Map<string, Promise<void>>()
   private revision = 0
   private notBefore = 0
+  private mailSends = new Map<string, MailSendRecord>()
+  private activeMailSend: string | null = null
   private relogin?: AutoRelogin
-  constructor(sources: CampusSources, now: () => number = Date.now, relogin?: AutoRelogin) {
-    this.sources = sources; this.now = now; this.relogin = relogin
+  private readonly connect: Partial<Record<CampusConnectionSource, () => Promise<void>>>
+  constructor(sources: CampusSources, now: () => number = Date.now, relogin?: AutoRelogin,
+    connect: Partial<Record<CampusConnectionSource, () => Promise<void>>> = {}) {
+    this.sources = sources; this.now = now; this.relogin = relogin; this.connect = connect
   }
 
   cancelPending(): void { this.revision++; this.pending.clear() }
-  invalidate(): void { this.cancelPending(); this.notBefore = this.now() }
+  invalidate(): void { this.cancelPending(); this.notBefore = this.now(); this.mailSends.clear() }
 
   private usable(stamp: string | null): boolean {
     return !!stamp && Number.isFinite(Date.parse(stamp)) && Date.parse(stamp) > this.notBefore
@@ -132,7 +147,7 @@ export class CampusQueries {
     if (value === 'yesterday' || value === 'tomorrow') return amsRelativeDays(this.now()).find(day => day.offset === (value === 'yesterday' ? -1 : 1))!.date
     return validDate(value) ? value : null
   }
-  private phase(source: CampusSource): ConnectionPhase {
+  private phase(source: CampusConnectionSource): ConnectionPhase {
     return source === 'library' ? this.sources.library.getState().booking.phase : this.sources[source]?.getState().phase ?? 'idle'
   }
   private readLive<T>(source: CampusSource, read: () => Promise<T>, afterReconnect = read): Promise<T | undefined> {
@@ -142,7 +157,7 @@ export class CampusQueries {
   private loginNeeded(source: string, phase: ConnectionPhase, fallback: string): QueryResult {
     const message = phase === 'authenticating' || phase === 'loading' ? '学校连接正在恢复，请稍后重试。'
       : phase === 'verification-required' ? '请在桌面应用的学校窗口完成验证后重试。'
-      : phase === 'manual-login-required' ? '请在桌面应用选择「手动登录」或「自动重试」。' : fallback
+      : phase === 'manual-login-required' ? '可调用 reconnect_source 自动重试，或在桌面应用手动登录。' : fallback
     return this.unavailable(source, phase, message, 'not_connected')
   }
 
@@ -168,7 +183,7 @@ export class CampusQueries {
       phase, connected: phase === 'connected',
       needsLogin: ['credentials-required', 'expired', 'verification-required', 'manual-login-required', 'idle'].includes(phase) ? true : phase === 'connected' ? false : null,
       needsVerification: phase === 'verification-required',
-      action: phase === 'connected' ? null : phase === 'verification-required' ? '在桌面应用的学校窗口完成验证。' : phase === 'manual-login-required' ? '在桌面应用选择「手动登录」或「自动重试」。' : phase === 'credentials-required' ? '在桌面应用首页设置学校账号。' : '在桌面应用检查或连接此服务。'
+      action: phase === 'connected' ? null : phase === 'verification-required' ? '在桌面应用的学校窗口完成验证。' : phase === 'credentials-required' ? '在桌面应用首页设置学校账号。' : canConnect(phase) ? '可调用 reconnect_source 自动重试。' : '连接正在进行，请稍后查询状态。'
     })
     return this.result('campus', 'connected', new Date(this.now()).toISOString(), null, {
       checkedAt: new Date(this.now()).toISOString(),
@@ -181,8 +196,30 @@ export class CampusQueries {
     })
   }
 
-  private mailOperation(operation: (mail: NonNullable<CampusSources['mail']>) => Promise<Record<string, unknown>>,
-    sending = false): Promise<QueryResult> {
+  reconnectSource(source: CampusConnectionSource): Promise<QueryResult> {
+    return this.guarded(async () => {
+      const connect = this.connect[source]
+      if (!connect) return this.unavailable(source, this.phase(source), '此服务的自动连接暂不可用。', 'not_connected')
+      const started = canConnect(this.phase(source))
+      if (started) {
+        try { await this.once(`connect:${source}`, connect) }
+        catch { return this.unavailable(source, this.phase(source), '未能启动学校连接，请在桌面应用检查。', 'connection_failed') }
+      }
+      const phase = this.phase(source)
+      const data = { phase, connected: phase === 'connected', started }
+      const stamp = new Date(this.now()).toISOString()
+      if (phase === 'connected') return this.result(source, phase, stamp, null, data)
+      if (phase === 'authenticating' || phase === 'loading') {
+        return this.result(source, phase, stamp, '连接正在进行，请用 get_connection_status 查询结果。', data)
+      }
+      const message = phase === 'verification-required' ? '请在桌面应用的学校窗口完成验证。'
+        : phase === 'credentials-required' ? '请在桌面应用设置学校账号。'
+          : '本次重连未完成，请在桌面应用查看登录提示。'
+      return this.result(source, phase, stamp, message, data, 'not_connected')
+    })
+  }
+
+  private mailOperation(operation: (mail: NonNullable<CampusSources['mail']>) => Promise<Record<string, unknown>>): Promise<QueryResult> {
     return this.guarded(async () => {
       const mail = this.sources.mail
       if (!mail) return this.unavailable('mail', 'idle', '请在桌面应用连接西浦邮箱。', 'not_connected')
@@ -191,8 +228,7 @@ export class CampusQueries {
         return this.result('mail', 'connected', new Date(this.now()).toISOString(), null, data)
       } catch (error) {
         const issue = error instanceof MailError ? error : new MailError('mail_operation_failed', '邮箱操作未完成。')
-        const data = sending ? { sent: issue.code === 'delivery_unknown' ? null : false } : null
-        return this.result('mail', mail.getState().phase, null, issue.message, data, issue.code)
+        return this.result('mail', mail.getState().phase, null, issue.message, null, issue.code)
       }
     })
   }
@@ -205,8 +241,57 @@ export class CampusQueries {
     return this.mailOperation(mail => mail.get(input))
   }
 
-  sendEmail(input: OutgoingMail): Promise<QueryResult> {
-    return this.mailOperation(async mail => { await mail.send(input); return { sent: true } }, true)
+  private mailSendResult(record: MailSendRecord): QueryResult {
+    return {
+      ...this.result('mail', 'connected', new Date(record.updatedAt).toISOString(), record.message, {
+        sendId: record.id, status: record.status, sent: record.status === 'sent' ? true : record.status === 'failed' ? false : null
+      }, record.code),
+      complete: record.status === 'sent' || record.status === 'failed', stale: false
+    }
+  }
+
+  sendEmail(input: MailSendInput): Promise<QueryResult> {
+    return this.guarded(async () => {
+      const now = this.now()
+      for (const [id, record] of this.mailSends) {
+        if (record.status !== 'sending' && now - record.updatedAt > 30 * 60_000) this.mailSends.delete(id)
+      }
+      if ('sendId' in input) {
+        const record = this.mailSends.get(input.sendId)
+        if (record) return this.mailSendResult(record)
+        return this.result('mail', this.phase('mail'), null, '找不到这次发送的状态。请先在 Outlook 核对已发送、发件箱和草稿，避免重复发送。',
+          { sendId: input.sendId, status: 'unconfirmed', sent: null }, 'mail_send_not_found')
+      }
+      const mail = this.sources.mail
+      if (!mail) return this.unavailable('mail', 'idle', '请在桌面应用连接西浦邮箱。', 'not_connected')
+      if (!mail.getState().sendEnabled) return this.result('mail', mail.getState().phase, null,
+        '请在「账号与设置 → Agent 操作权限」开启邮件发送。', { status: 'failed', sent: false }, 'send_disabled')
+      if (this.activeMailSend) return this.result('mail', mail.getState().phase, null,
+        '上一封邮件仍在发送。请用上一次返回的 sendId 查询结果。', { status: 'failed', sent: false }, 'mail_busy')
+
+      const id = randomUUID()
+      const record: MailSendRecord = { id, status: 'sending', code: null, updatedAt: now,
+        message: 'Outlook 正在发送。启用撤消发送时会等待约 30 秒。请用 sendId 查询结果。' }
+      if (this.mailSends.size >= 32) {
+        const oldest = this.mailSends.keys().next().value
+        if (oldest) this.mailSends.delete(oldest)
+      }
+      this.mailSends.set(id, record)
+      this.activeMailSend = id
+      void Promise.resolve().then(() => mail.send(input)).then(() => {
+        record.status = 'sent'
+        record.message = null
+      }, error => {
+        const issue = error instanceof MailError ? error : new MailError('delivery_unknown', '未能确认 Outlook 的发送结果。请先核对已发送邮件、发件箱和草稿。')
+        record.status = issue.code === 'delivery_unknown' ? 'unconfirmed' : 'failed'
+        record.code = issue.code
+        record.message = issue.message
+      }).finally(() => {
+        record.updatedAt = this.now()
+        if (this.activeMailSend === id) this.activeMailSend = null
+      })
+      return this.mailSendResult(record)
+    })
   }
 
   refreshSource(source: CampusSource): Promise<QueryResult> {

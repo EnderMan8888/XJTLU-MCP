@@ -155,7 +155,14 @@ else {
       lmc: { phase: () => lmc.getState().phase, connect: () => lmc.connect() }
     }
     const relogin = new AutoRelogin(connections, service => reloginSettings.enabled(service))
-    const queries = new CampusQueries({ ams, ebridge, library, lmc, mail }, Date.now, relogin)
+    const connect = {
+      ams: () => ams.openLogin(true),
+      ebridge: () => ebridge.connect(true),
+      library: () => library.connect(true),
+      lmc: () => lmc.connect(true),
+      mail: async () => { if (main && !quitting) await mail.open(main, 'campus') }
+    }
+    const queries = new CampusQueries({ ams, ebridge, library, lmc, mail }, Date.now, relogin, connect)
     account.subscribe({
       cancelAccountAutomation: async () => { relogin.cancelPending(); queries.cancelPending() },
       accountChanged: (previous, current) => { if (previous.username && current.username && previous.username !== current.username) queries.invalidate() }
@@ -234,13 +241,13 @@ else {
       'settings:set-connect-all-on-startup': (value: unknown) => reloginSettings.setConnectAllOnStartup(z.boolean().parse(value)),
       'settings:connect-all': () => {
         if (!main || quitting) return
-        void ams.openLogin(true).catch(() => console.error('AMS connection failed.'))
-        void ebridge.connect(true).catch(() => console.error('eBridge connection failed.'))
-        void library.connect(true).catch(() => console.error('Library connection failed.'))
-        void lmc.connect(true).catch(() => console.error('LMC connection failed.'))
+        void connect.ams().catch(() => console.error('AMS connection failed.'))
+        void connect.ebridge().catch(() => console.error('eBridge connection failed.'))
+        void connect.library().catch(() => console.error('Library connection failed.'))
+        void connect.lmc().catch(() => console.error('LMC connection failed.'))
         const mailPhase = mail.getState().phase
         if (mailPhase !== 'connected' && mailPhase !== 'authenticating') {
-          void mail.open(main, 'campus').catch(() => console.error('Mail connection failed.'))
+          void connect.mail().catch(() => console.error('Mail connection failed.'))
         }
       },
       'lmc:get-state': () => lmc.getState(),
@@ -265,7 +272,7 @@ else {
       'mail:clear-archive': () => mail.clearArchive(),
       'mail:disconnect': () => mail.disconnect(),
       'mail:set-send-enabled': (value: unknown) => mail.setSendEnabled(z.boolean().parse(value)),
-      'lmc:connect': () => lmc.connect(true),
+      'lmc:connect': connect.lmc,
       'lmc:refresh': () => refreshSchool('lmc', () => lmc.refresh(), () => lmc.refresh()),
       'lmc:show-login': () => lmc.showLogin(),
       'lmc:disconnect': () => lmc.disconnect(),
@@ -321,7 +328,7 @@ else {
       'mcp:set-enabled': (value: unknown) => { if (typeof value !== 'boolean') throw new Error('Unsupported setting'); return mcp.setEnabled(value) },
       'mcp:rotate-key': () => mcp.rotateKey(),
       'ams:get-state': () => ams.getState(),
-      'ams:open-login': () => ams.openLogin(true),
+      'ams:open-login': connect.ams,
       'ams:refresh': () => refreshSchool('ams', () => ams.refresh(true, false), () => ams.refresh()),
       'ams:clear-session': () => ams.clearSession(),
       'ams:open-source': () => ams.openSource(),
@@ -331,7 +338,7 @@ else {
       'ams:set-term': (value: unknown) => ams.setTerm(value),
       'ams:load-schedule-attendance': (value: unknown) => readSchool('ams', () => ams.loadScheduleAttendance(value, ebridge.getState())),
       'ebridge:get-state': () => ebridge.getState(),
-      'ebridge:connect': () => ebridge.connect(true),
+      'ebridge:connect': connect.ebridge,
       'ebridge:refresh': () => refreshSchool('ebridge', () => ebridge.refresh(false), () => ebridge.refresh()),
       'ebridge:local-cache': (value: unknown) => ebridge.setLocalCache(z.boolean().parse(value)),
       'ebridge:grades': () => readSchool('ebridge', () => ebridge.loadGrades()),
@@ -341,7 +348,7 @@ else {
       'ebridge:disconnect': () => ebridge.disconnect(),
       'library:get-state': () => library.getState(),
       'library:refresh': () => library.refresh(),
-      'library:connect': () => library.connect(true),
+      'library:connect': connect.library,
       'library:show-login': () => library.showLogin(),
       'library:search': (value: unknown) => readSchool('library', () => library.searchSeats(value)),
       'library:prepare': (value:unknown) => library.prepareBooking(value),

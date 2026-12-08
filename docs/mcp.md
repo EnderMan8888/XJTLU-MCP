@@ -40,6 +40,7 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 | 工具 | 输入 | 返回内容 |
 | --- | --- | --- |
 | `get_connection_status` | `{}` | AMS、eBridge、图书馆、LMC 和西浦邮箱的连接状态，以及邮箱发送开关 `sendEnabled` 和作业提交开关 `submitEnabled` |
+| `reconnect_source` | `source` 为 `ams`、`ebridge`、`library`、`lmc`、`mail` | 按用户要求启动一次自动连接，返回 `phase`、`connected` 和 `started`。连接中用 `get_connection_status` 查询进度 |
 | `refresh_source` | `source` 为 `ams`、`ebridge`、`library`、`lmc` | 刷新已连接的指定来源并返回各项更新时间。图书馆更新公开楼层数据 |
 | `get_modules` | `refresh?` | eBridge 当前学年的课程代码、名称、学期、学分和状态 |
 | `get_timetable` | `date?`、`refresh?` | 默认今天；指定日期的课程代码、名称、时间、教室、教学组、课程类型及教学周 |
@@ -60,7 +61,7 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 | `upload_lmc_assignment` | `courseId`、作业 `activityId`、用户指定的本机绝对 `filePath`、可选 `submit` | 上传到作业编辑页。开启提交权限后可用 `submit: true` 同时提交，使用 `submitted` 查看结果 |
 | `get_email_list` | `folder?` 为 `inbox`（默认）或 `sentitems`，另有 `offset?`、`limit?`（默认 20，最多 100） | 邮件 ID、主题、发件人、时间、已读状态、附件标记和下页 `nextOffset` |
 | `get_email_information` | `id`，或 `name`（完整主题）和 `folder?` | 邮件正文、发件人、收件人、抄送、密送及时间等 |
-| `send_email` | `to`、`cc?`、`bcc?` 为邮箱地址数组，另有 `subject`、纯文本 `body`、可选本机绝对路径数组 `attachmentPaths` | `sent: true` 表示 Exchange 已确认，`false` 表示未发送，`null` 表示结果待核对 |
+| `send_email` | 发信时传 `to`、`cc?`、`bcc?`、`subject`、纯文本 `body` 和可选本机绝对路径数组 `attachmentPaths`。查结果时仅传 `sendId` | `status` 为 `sending`、`sent`、`failed` 或 `unconfirmed`。`sent: true` 表示 Outlook 已确认 |
 
 调用示例：
 
@@ -120,9 +121,11 @@ LMC 已连接时，可在「账号与设置 → Agent 操作权限」手动开�
 
 在「账号与设置 → 会话过期后自动重登」开启「西浦邮箱」后，已连接的邮箱会在检测到会话过期时尝试使用已保存的学校账号重新登录。恢复成功后，正在等待的列表或正文读取会重试一次。若学校要求验证或 Microsoft 要求输入密码，请在官方窗口继续。
 
-发送默认关闭。在「账号与设置 → Agent 操作权限」开启「允许 Agent 发送邮件」后才能发送。重启、退出邮箱或会话过期会关闭开关。若发送遇到会话过期，恢复连接后需重新开启开关并发起发送。发送结果不明确时，先调用 `get_email_list` 检查已发送邮件，再决定是否重试。
+发送默认关闭。在「账号与设置 → Agent 操作权限」开启「允许 Agent 发送邮件」后，工作台会在同一邮箱会话的后台 Outlook 写信页填写和发送邮件。启用 Outlook「撤消发送」时，后台页面会等待最长 30 秒的撤消期，再核对发送结果。重启、退出邮箱或会话过期会关闭开关。发送结果不明确时，先检查已发送邮件，并在 Outlook 核对发件箱和草稿，再决定是否重试。
 
-发附件时传 `attachmentPaths`，其中每项为用户明确指定的本机绝对文件路径。最多 10 个文件，总计最多 10 MiB，并受 Exchange 的限制。工作台先确认附件已写入 Exchange 草稿，再发邮件。若附件未获确认，请在 Outlook 检查草稿。
+`send_email` 先返回 `status: "sending"`、`sent: null` 和 `sendId`。Agent 等几秒后用同一工具仅传 `sendId`，可重复查询原操作，直到 `status` 更新。`sent` 表示 Outlook 已确认，`failed` 表示未发出，`unconfirmed` 表示查询已经结束但仍需在 Outlook 核对。报告失败或未确认时，Agent 会收到具体原因和查询编号。重启、切换账号或发送记录过期后，旧编号无法查询。
+
+发附件时传 `attachmentPaths`，其中每项为用户明确指定的本机绝对文件路径。最多 10 个文件，总计最多 10 MiB，并受 Outlook 的限制。工作台在写信页核对附件后再点击「发送」。若附件未获确认，请在 Outlook 检查草稿。
 
 ```json
 {"name":"send_email","arguments":{"to":["example@example.com"],"subject":"报告","body":"请查收附件。","attachmentPaths":["D:/Coursework/report.pdf"]}}
