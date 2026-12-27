@@ -43,13 +43,13 @@ export function createCampusMcp(queries: CampusQueries, version: string): McpSer
   server.registerTool('get_attendance_summary', { description: '读取桌面应用当前所选 AMS 学期各课程及总体签到率，百分比为学校原值；null 表示暂无统计，不是 0%。', inputSchema: z.object({ refresh }).strict(), annotations }, async input => output(await queries.getAttendanceSummary(input)))
   server.registerTool('get_attendance_records', { description: '查询单节课 AMS Module Detail 的出勤状态、签到时间，并附对应 eBridge 教室和教学组。初期仅支持北京时间今天、昨天、明天；未匹配记录不推断缺勤。缺少缓存时读取已连接的 AMS。', inputSchema: z.object({ date, refresh }).strict(), annotations }, async input => output(await queries.getAttendanceRecords(input)))
   server.registerTool('get_library_overview', { description: '读取各楼层当前剩余和总座位数。公开数据，无需登录。', inputSchema: z.object({ refresh }).strict(), annotations }, async input => output(await queries.getLibraryOverview(input)))
-  server.registerTool('get_library_seats', { description: '查询楼层指定时段的座位列表与可预约状态。start 与 end 按 HH:mm 一起提供；都省略时查询今天现在至 22:00。', inputSchema: z.object(seatWindow).strict(), annotations }, async input => output(await queries.getLibrarySeats(input)))
+  server.registerTool('get_library_seats', { description: '查询楼层指定时段的座位列表与可预约状态。bookingSuspension 表示学校已确认的账号预约暂停。start 与 end 按 HH:mm 一起提供；都省略时查询今天现在至 22:00。', inputSchema: z.object(seatWindow).strict(), annotations }, async input => output(await queries.getLibrarySeats(input)))
   const reserve = z.object({
     ...seatWindow, floorId: seatWindow.floorId.optional(), seatId: z.number().int().positive().optional(), seatNumber: z.string().trim().min(1).max(120).optional(),
     title: z.string().trim().max(100).optional(), memo: z.string().trim().max(500).optional(), requestId: z.uuid().optional()
   }).strict()
   server.registerTool('reserve_library_seat', {
-    description: '发起预约时提供 floorId、seatId 或 seatNumber、可选日期及时间或主题备注。用户在桌面应用确认并完成学校验证后提交。仅传 requestId 查询状态；booked 为 true 代表学校已确认成功。',
+    description: '发起预约时提供 floorId、seatId 或 seatNumber、可选日期及时间或主题备注。用户在桌面应用确认并完成学校验证后提交。学校暂停预约时返回 booking_suspended 和日期。仅传 requestId 查询状态；booked 为 true 代表学校已确认成功。',
     inputSchema: reserve.refine(input => input.requestId
       ? Object.keys(input).length === 1
       : input.floorId !== undefined && (input.seatId !== undefined) !== (input.seatNumber !== undefined),

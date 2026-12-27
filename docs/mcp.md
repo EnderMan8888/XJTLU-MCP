@@ -79,6 +79,8 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 
 ### 图书馆预约
 
+`get_connection_status` 和 `get_library_seats` 的 `bookingSuspension` 提供学校已确认的座位预约暂停日期。暂停期间仍可读取座位和已有预约。发起新预约时，`reserve_library_seat` 返回 `booking_suspended`，并附学校显示的日期。
+
 用户明确要求暂离或签退时，先查询预约列表，再用该条预约的 `id` 作为 `reservationId`，并使用 `availableActions` 中对应的操作。签退会结束预约。操作结果待确认时用 `get_library_reservations` 核对学校状态。
 
 1. 调用 `get_library_overview` 获取 `floorId`，再调用 `get_library_seats` 选择座位和时段。时间用 `HH:mm`，开始和结束一起提供。两者都省略时默认今天现在至 22:00。

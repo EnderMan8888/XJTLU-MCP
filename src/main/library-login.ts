@@ -135,7 +135,7 @@ export class LibraryLogin {
         const value:unknown=await win.webContents.executeJavaScript(`(()=>{if(location.origin!=='${LIBRARY_ORIGIN}')return null;try{const x=JSON.parse(sessionStorage.getItem('userInfo')||'{}');return {token:typeof x.token==='string'?x.token:'',accNo:x.accNo}}catch{return null}})()`)
         if(!this.valid(g,win))return
         if(value&&typeof value==='object'&&'token'in value&&typeof value.token==='string'&&value.token&&'accNo'in value&&typeof value.accNo==='number'&&Number.isSafeInteger(value.accNo)){
-          this.auth={token:value.token,accNo:value.accNo};this.stop();this.status('connected','已连接学校账号，可查询具体座位和提交预约。');return
+          this.auth={token:value.token,accNo:value.accNo};this.stop();this.status('connected','已连接学校账号，可查询座位和预约记录。');return
         }
       }
       if(!isAuthenticationOrigin(url))return

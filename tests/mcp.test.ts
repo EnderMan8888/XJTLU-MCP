@@ -63,6 +63,9 @@ function fixture() {
     } },
     library: {
       getState: () => structuredClone(library), agentBookings,
+      async checkBookingPermission() {
+        if (library.bookingSuspension) throw new LibraryError('booking-suspended', '学校已暂停座位预约。')
+      },
       async refresh() {
         library.phase = 'ready'; library.fetchedAt = stamp
         library.floors = [{ key: 'demo', optionKey: 'demo', campus: 'SIP Campus', name: '3F', id: 3, free: 1, total: 2 }]
@@ -433,6 +436,17 @@ it('authenticates and calls all workbook tools through the official client', asy
   const seats = await call('get_library_seats', { floorId: 3 })
   assert.equal(seats.data.seats[0].seatNumber, 'DEMO-01')
   assert.equal(f.library.search, null)
+  f.library.bookingSuspension = { startDate: '2026-11-15', endDate: '2026-11-17' }
+  const connection = await call('get_connection_status')
+  assert.equal(connection.data.library.connected, true)
+  assert.deepEqual(connection.data.library.bookingSuspension, f.library.bookingSuspension)
+  assert.equal((await call('get_library_seats', { floorId: 3 })).data.seats.length, 1)
+  assert.equal((await call('get_library_reservations')).data.reservations.length, 1)
+  const blockedBooking = await client.callTool({ name: 'reserve_library_seat', arguments: { floorId: 3, seatNumber: 'DEMO-01' } })
+  assert.equal(blockedBooking.isError, true)
+  assert.equal((blockedBooking.structuredContent as Record<string, unknown>).code, 'booking_suspended')
+  assert.equal(f.library.agentBooking, undefined)
+  f.library.bookingSuspension = null
   const pending = await call('reserve_library_seat', { floorId: 3, seatNumber: 'DEMO-01' })
   assert.equal(pending.complete, false)
   assert.equal(pending.data.booked, null)

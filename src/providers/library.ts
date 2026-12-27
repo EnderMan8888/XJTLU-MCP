@@ -1,10 +1,10 @@
 import { constants, createCipheriv, publicEncrypt, randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import { LIBRARY_API, LIBRARY_RESERVATION_ACTIONS, type LibraryReservationAction, type LibraryFloor, type LibrarySeat, type LibraryReservation, type SeatSearch, type SeatSelection, type SeatInterval } from '../shared/library.ts'
+import { LIBRARY_API, LIBRARY_RESERVATION_ACTIONS, type LibraryBookingSuspension, type LibraryReservationAction, type LibraryFloor, type LibrarySeat, type LibraryReservation, type SeatSearch, type SeatSelection, type SeatInterval } from '../shared/library.ts'
 import {libraryNowWindow} from '../shared/library-time.ts'
 
 export class LibraryError extends Error {
-  readonly kind:'network'|'auth'|'rate-limit'|'schema'|'server'|'validation'|'uncertain'
+  readonly kind:'network'|'auth'|'rate-limit'|'schema'|'server'|'validation'|'uncertain'|'booking-suspended'
   readonly retryMs:number
   constructor(kind:LibraryError['kind'],message:string,retryMs=300_000){super(message);this.kind=kind;this.retryMs=retryMs}
 }
@@ -43,12 +43,13 @@ export async function libraryRequest(fetcher:LibraryFetcher,path:string,token=''
   const action=(path==='seatOperation/tempLeave' && temporaryLeaveBody.safeParse(body).success) ||
     (path==='reserve/endAhaed' && checkOutBody.safeParse(body).success)
   const reserving=path==='reserve/seat' && body!==undefined
-  const reading=['seatMenu','sysConfig/public','reserve','reserve/areaInfo','sysInfo','login/publicKey','reserve/resvInfo'].includes(endpoint)
+  const suspension=path==='reserve/punishInfo' && !!token
+  const reading=suspension||['seatMenu','sysConfig/public','reserve','reserve/areaInfo','sysInfo','login/publicKey','reserve/resvInfo'].includes(endpoint)
   if(!((reading && body===undefined) || ((reserving || action) && token)))throw new LibraryError('validation','不支持的图书馆操作。')
   const writing=reserving||action
   const method=writing?'POST':'GET'
   let response:Response
-  try {response=await fetcher(LIBRARY_API+path,{method,headers:{Accept:'application/json',lan:'2','Cache-Control':'no-cache',...(token?{token}:{}),...(body!==undefined?{'Content-Type':'application/json'}:{})},credentials:token?'include':'omit',redirect:'manual',signal:AbortSignal.timeout(20_000),...(body!==undefined?{body:JSON.stringify(body)}:{})})}
+  try {response=await fetcher(LIBRARY_API+path,{method,headers:{Accept:'application/json',lan:'2','Cache-Control':'no-cache',...(token?{token}:{}),...(body!==undefined?{'Content-Type':'application/json'}:{})},credentials:token?'include':'omit',redirect:'manual',signal:AbortSignal.timeout(suspension?5_000:20_000),...(body!==undefined?{body:JSON.stringify(body)}:{})})}
   catch{throw new LibraryError(writing?'uncertain':'network',writing?'提交结果暂未确认，请先查看“我的预约”，确认后再决定是否重新操作。':'无法连接图书馆，请检查网络。')}
   if(process.argv.includes('--inspect-library'))console.log('LIBRARY_HTTP',JSON.stringify({endpoint,queryKeys:[...new URLSearchParams(path.split('?')[1]||'').keys()],method,status:response.status}))
   if(response.status===429)throw new LibraryError('rate-limit','学校要求放慢查询，正在等待后重试。',retryAfter(response.headers.get('Retry-After')))
@@ -72,6 +73,26 @@ export async function libraryRequest(fetcher:LibraryFetcher,path:string,token=''
   finally{reader.releaseLock()}
 }
 export const envelopeData=(payload:unknown):unknown=>(payload as {data?:unknown}).data
+const punishment = z.object({
+  classKind: z.union([z.number().int().nonnegative().max(0x7fffffff), z.string().regex(/^\d{1,9}$/).transform(Number)]),
+  punBeignTime: z.unknown(),
+  punEndTime: z.unknown()
+})
+
+export function parseLibraryBookingSuspension(payload:unknown,today=beijingToday()):LibraryBookingSuspension|null {
+  const parsed=z.object({code:z.literal(0),data:z.array(punishment).max(100).nullish()}).safeParse(payload)
+  const invalid=()=>new LibraryError('schema','学校返回的预约暂停状态格式有变化。')
+  if(!parsed.success)throw invalid()
+  let active:LibraryBookingSuspension|null=null
+  for(const row of parsed.data.data??[]){
+    // The school uses classKind as a bit mask. Seat booking is bit 8.
+    if(!(row.classKind&8))continue
+    const start=z.iso.date().safeParse(row.punBeignTime),end=z.iso.date().safeParse(row.punEndTime)
+    if(!start.success||!end.success||start.data>end.data)throw invalid()
+    if(start.data<=today&&today<=end.data&&(!active||end.data>active.endDate))active={startDate:start.data,endDate:end.data}
+  }
+  return active
+}
 export function reservationQuery(date:string,page=1):URLSearchParams {
   z.iso.date().parse(date)
   return new URLSearchParams({beginDate:date,endDate:date,page:String(page),pageNum:'100',needStatus:'0',orderKey:'gmt_create',orderModel:'desc'})

@@ -2,7 +2,7 @@ import {it} from 'node:test'
 import assert from 'node:assert/strict'
 import {runInNewContext} from 'node:vm'
 import {libraryNowWindow} from '../src/shared/library-time.ts'
-import {libraryRequest,parseLibraryFloors,parseLibraryReservations,parseLibrarySeats,reservationQuery,resolveSeatTime} from '../src/providers/library.ts'
+import {libraryRequest,parseLibraryBookingSuspension,parseLibraryFloors,parseLibraryReservations,parseLibrarySeats,reservationQuery,resolveSeatTime} from '../src/providers/library.ts'
 import {libraryFloorPageScript} from '../src/providers/library-floor-page.ts'
 import {LIBRARY_ORIGIN} from '../src/shared/library.ts'
 
@@ -35,6 +35,21 @@ it('uses the official beginDate/pageNum names for personal reservation history',
   assert.equal(params.get('pageNum'),'100')
   assert.equal(params.has('startDate'),false)
   assert.equal(params.has('pageSize'),false)
+})
+it('reads the authenticated account status and filters suspensions by seat booking and date',async()=>{
+  const seatSuspension={classKind:'9',punBeignTime:'2026-11-15',punEndTime:'2026-11-17'}
+  const payload={code:0,data:[{...seatSuspension,classKind:1,punEndTime:'2026-11-30'},seatSuspension]}
+  const result=await libraryRequest(async(url,init)=>{
+    assert.equal(url,`${LIBRARY_ORIGIN}/ic-web/reserve/punishInfo`)
+    assert.equal(init.method,'GET')
+    assert.equal(new Headers(init.headers).get('token'),'synthetic-token')
+    return Response.json(payload)
+  },'reserve/punishInfo','synthetic-token')
+  assert.deepEqual(parseLibraryBookingSuspension(result,'2026-11-17'),{startDate:'2026-11-15',endDate:'2026-11-17'})
+  assert.equal(parseLibraryBookingSuspension(result,'2026-11-18'),null)
+  assert.equal(parseLibraryBookingSuspension({code:0,data:[{...seatSuspension,classKind:1}]},'2026-11-17'),null)
+  assert.throws(()=>parseLibraryBookingSuspension({code:0,data:[{...seatSuspension,punEndTime:'invalid'}]},'2026-11-17'),{kind:'schema'})
+  await assert.rejects(libraryRequest(async()=>assert.fail('unauthenticated request'),'reserve/punishInfo'),{kind:'validation'})
 })
 it('defaults to the current Beijing day through 22:00, and stops offering that window after closing',()=>{
   const now=Date.parse('2026-11-17T03:35:28Z')

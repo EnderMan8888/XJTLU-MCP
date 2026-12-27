@@ -3,8 +3,8 @@ import {randomUUID} from 'node:crypto'
 import {z} from 'zod'
 import type {AccountConsumer,AccountService} from '../services/account-service'
 import type {CredentialStatus} from '../shared/credentials'
-import {initialLibraryState,LIBRARY_API,libraryReservationActionLabels,type BookingDraft,type LibraryBookingResult,type LibraryFloor,type LibraryReservation,type LibraryState,type SeatSearch,type SeatSelection} from '../shared/library'
-import {beijingToday,envelopeData,encryptedSeatPayload,LibraryError,libraryRequest,libraryReservationOperation,parseLibraryFloors,parseLibraryReservations,parseLibrarySeats,reservationQuery,resolveSeatTime,seatSearchSchema,seatSelectionSchema,validateSeatTime,type LibraryReservationTarget,type RawLibrarySeat} from '../providers/library'
+import {initialLibraryState,LIBRARY_API,libraryBookingSuspensionMessage,libraryReservationActionLabels,type BookingDraft,type LibraryBookingResult,type LibraryBookingSuspension,type LibraryFloor,type LibraryReservation,type LibraryState,type SeatSearch,type SeatSelection} from '../shared/library'
+import {beijingToday,envelopeData,encryptedSeatPayload,LibraryError,libraryRequest,libraryReservationOperation,parseLibraryBookingSuspension,parseLibraryFloors,parseLibraryReservations,parseLibrarySeats,reservationQuery,resolveSeatTime,seatSearchSchema,seatSelectionSchema,validateSeatTime,type LibraryReservationTarget,type RawLibrarySeat} from '../providers/library'
 import {LibraryLogin,type LibraryAuth} from './library-login'
 import {AgentBookings} from './agent-bookings'
 
@@ -18,6 +18,7 @@ export class LibraryService implements AccountConsumer {
   private querySession=session.fromPartition('xjtlu-library-public')
   private pending:Promise<void>|null=null
   private submission:Promise<LibraryBookingResult>|null=null
+  private suspensionCheck:Promise<void>|null=null
   private requestAt=0
   private retryNotBefore=0
   private generation=0
@@ -28,13 +29,22 @@ export class LibraryService implements AccountConsumer {
   readonly agentBookings = new AgentBookings(this, agentBooking => this.update({agentBooking}))
   constructor(private publish:(state:LibraryState)=>void,account:AccountService,private diagnostic=false){
     this.login=new LibraryLogin(account,(phase,message)=>{
+      if(phase!=='connected'){
+        this.suspensionCheck=null
+        this.update({booking:{phase,message},bookingSuspension:null})
+        return
+      }
       this.update({booking:{phase,message}})
-      if(phase!=='connected')return
+      void this.refreshBookingSuspension()
       void this.loadFloorsAfterLogin()
       if(process.argv.includes('--diagnose-library')&&!this.diagnosed){this.diagnosed=true;void this.diagnose().catch(()=>console.error('Library diagnosis could not complete.'))}
     })
   }
-  getState():LibraryState{return structuredClone(this.state)}
+  private currentBookingSuspension():LibraryBookingSuspension|null{
+    const suspension=this.state.bookingSuspension
+    return this.state.booking.phase==='connected'&&suspension&&suspension.endDate>=beijingToday()?suspension:null
+  }
+  getState():LibraryState{return structuredClone({...this.state,bookingSuspension:this.currentBookingSuspension()})}
   private update(value:Partial<LibraryState>):void{if(!this.disposed){this.state={...this.state,...value};this.publish(this.getState())}}
   private async request(path:string,token='',body?:unknown):Promise<unknown>{
     if(Date.now()<this.retryNotBefore)throw new LibraryError('rate-limit','学校要求稍后再访问，请等待页面显示的重试时间。',this.retryNotBefore-Date.now())
@@ -45,7 +55,29 @@ export class LibraryService implements AccountConsumer {
     await this.pending
     if(!this.disposed&&this.state.booking.phase==='connected'&&!this.state.floors.length)await this.loadFloors(true)
   }
-  refresh():Promise<void>{return this.loadFloors(false)}
+  async refresh():Promise<void>{await Promise.all([this.loadFloors(false),this.refreshBookingSuspension()])}
+  private refreshBookingSuspension():Promise<void>{
+    const auth=this.login.read()
+    if(!auth||this.disposed)return Promise.resolve()
+    if(this.suspensionCheck)return this.suspensionCheck
+    const generation=this.generation
+    const task=libraryRequest((url,init)=>this.login.school.fetch(url,init),'reserve/punishInfo',auth.token)
+      .then(payload=>{
+        const suspension=parseLibraryBookingSuspension(payload)
+        if(!this.disposed&&generation===this.generation&&this.login.read()?.token===auth.token)this.update({bookingSuspension:suspension})
+      })
+      .catch(()=>{/* Account status is optional for reads. Keep the last confirmed suspension and let the school check new bookings. */})
+      .finally(()=>{if(this.suspensionCheck===task)this.suspensionCheck=null})
+    this.suspensionCheck=task
+    return task
+  }
+  async checkBookingPermission():Promise<void>{
+    const generation=this.generation,{token}=this.auth()
+    await this.refreshBookingSuspension()
+    if(this.disposed||generation!==this.generation||this.login.read()?.token!==token)throw new LibraryError('auth','学校账号或会话已变化，请重新查询座位。')
+    const suspension=this.currentBookingSuspension()
+    if(suspension)throw new LibraryError('booking-suspended',libraryBookingSuspensionMessage(suspension))
+  }
   private loadFloors(afterLogin:boolean):Promise<void>{
     if(this.pending)return this.pending
     const now=Date.now()
@@ -120,7 +152,9 @@ export class LibraryService implements AccountConsumer {
     return seat
   }
   async prepareBooking(input:unknown):Promise<BookingDraft>{
-    const selection=resolveSeatTime(seatSelectionSchema.parse(input),true);validateSeatTime(selection);const floor=this.floor(selection.floorId),auth=this.auth(),g=this.generation
+    const selection=resolveSeatTime(seatSelectionSchema.parse(input),true);validateSeatTime(selection)
+    await this.checkBookingPermission()
+    const floor=this.floor(selection.floorId),auth=this.auth(),g=this.generation
     const data=await this.seats(selection,auth),seat=this.validateSeat(selection,data.raw,data.seats),rules=await this.rules(selection.floorId,auth.token)
     if(g!==this.generation||this.disposed)throw new LibraryError('auth','账号状态已改变，请重新选择预约。')
     if(rules.titleRequired&&!selection.title)throw new LibraryError('validation','学校要求填写预约主题。')
@@ -136,10 +170,15 @@ export class LibraryService implements AccountConsumer {
     if(draft.rules.requiresNotice&&acceptedNotice!==true)return Promise.resolve({ok:false,message:'请先阅读并确认学校预约须知。'})
     if(typeof captcha!=='string'||captcha.length>1000)return Promise.resolve({ok:false,message:'请输入有效的验证码。'})
     if(draft.rules.captchaMode==='1'&&!captcha.trim())return Promise.resolve({ok:false,message:'请输入学校图片验证码。'})
-    if(draft.rules.captchaMode==='2')return this.openSource().then(()=>({ok:false,requiresVerification:true,message:'学校当前要求滑块验证，请在打开的官方窗口完成本次预约。'}))
-    this.draft=null
     const task=(async():Promise<LibraryBookingResult>=>{
       try{
+        await this.checkBookingPermission()
+        if(this.draft!==draft||draft.generation!==this.generation)throw new LibraryError('auth','预约确认已失效，请重新选择并确认。')
+        if(draft.rules.captchaMode==='2'){
+          await this.openSource()
+          return {ok:false,requiresVerification:true,message:'学校当前要求滑块验证，请在打开的官方窗口完成本次预约。'}
+        }
+        this.draft=null
         const auth=this.auth(),selection=resolveSeatTime(draft.selection,true);validateSeatTime(selection)
         const data=await this.seats(selection,auth),seat=this.validateSeat(selection,data.raw,data.seats)
         const eligibility=new URLSearchParams({devId:String(seat.devId),classKind:'8',resvRuleId:String(seat.resvRule.ruleId),chooseBeginTime:`${selection.date} ${selection.start}:00`,isConsole:'false'})
@@ -199,9 +238,9 @@ export class LibraryService implements AccountConsumer {
     this.reservationOperation=task
     return task
   }
-  async cancelAccountAutomation():Promise<void>{this.generation++;this.agentBookings.reset();this.draft=null;await this.login.cancel();await Promise.allSettled([this.submission,this.reservationOperation])}
+  async cancelAccountAutomation():Promise<void>{this.generation++;this.suspensionCheck=null;this.agentBookings.reset();this.draft=null;await this.login.cancel();await Promise.allSettled([this.submission,this.reservationOperation])}
   accountChanged(previous:CredentialStatus,current:CredentialStatus):void{
-    if(previous.username&&current.username&&previous.username!==current.username){this.update({search:null,seats:[],seatsAt:null,seatIssue:null});void this.login.reset().catch(()=>this.update({booking:{phase:'error',message:'请重新连接学校账号。'}}))}
+    if(previous.username&&current.username&&previous.username!==current.username){this.update({search:null,seats:[],seatsAt:null,seatIssue:null,bookingSuspension:null});void this.login.reset().catch(()=>this.update({booking:{phase:'error',message:'请重新连接学校账号。'}}))}
     else if(current.saved&&this.state.booking.phase==='credentials-required')void this.connect().catch(()=>{})
   }
   dispose():void{this.disposed=true;this.generation++;this.agentBookings.reset();this.draft=null;this.login.dispose()}

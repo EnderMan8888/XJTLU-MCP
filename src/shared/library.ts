@@ -10,6 +10,10 @@ export interface SeatSearch { floorId:number; date:string; start:string; end:str
 export interface SeatSelection extends SeatSearch { seatId:number; title:string; memo:string }
 export interface BookingDraft { id:string; floor:string; seat:string; date:string; start:string; end:string; startMode?:'now'; title:string; memo:string; notice:string; requiresNotice:boolean; captchaMode:'0'|'1'|'2'; expiresAt:string }
 export interface LibraryBookingResult { ok:boolean; uncertain?:boolean; requiresVerification?:boolean; message:string }
+export interface LibraryBookingSuspension { startDate:string; endDate:string }
+export function libraryBookingSuspensionMessage(suspension:LibraryBookingSuspension):string {
+  return `学校已暂停座位预约。学校显示的日期为 ${suspension.startDate} 至 ${suspension.endDate}。`
+}
 export interface AgentBooking {
   id:string
   selection:SeatSelection
@@ -29,6 +33,7 @@ export interface LibraryState {
   fetchedAt:string|null
   retryAt:string|null
   booking:{phase:ConnectionPhase;message:string}
+  bookingSuspension:LibraryBookingSuspension|null
   search:SeatSearch|null
   seats:LibrarySeat[]
   seatsAt:string|null
@@ -53,5 +58,5 @@ export interface LibraryBridge {
   onState(listener:(state:LibraryState)=>void):()=>void
 }
 export function initialLibraryState():LibraryState {
-  return {phase:'idle',message:'选择楼层，查询座位后预约。',floors:[],fetchedAt:null,retryAt:null,booking:{phase:'idle',message:'连接学校账号后，选择具体座位和时段预约。'},search:null,seats:[],seatsAt:null,seatIssue:null}
+  return {phase:'idle',message:'选择楼层，查询座位后预约。',floors:[],fetchedAt:null,retryAt:null,booking:{phase:'idle',message:'连接学校账号后，选择具体座位和时段预约。'},bookingSuspension:null,search:null,seats:[],seatsAt:null,seatIssue:null}
 }

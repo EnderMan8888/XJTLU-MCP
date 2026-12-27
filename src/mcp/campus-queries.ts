@@ -21,6 +21,7 @@ export interface CampusSources {
   library: {
     getState(): LibraryState
     refresh(): Promise<void>
+    checkBookingPermission(): Promise<void>
     readSeats(query: SeatSearch): Promise<{ query: SeatSearch; seats: LibrarySeat[]; fetchedAt: string }>
     getReservations(date: string): Promise<LibraryReservation[]>
     operateReservation?(input: { id: string; action: LibraryReservationAction }, date: string): Promise<LibraryBookingResult>
@@ -190,7 +191,7 @@ export class CampusQueries {
       ams: { ...status(ams.phase), timetableAt: ams.fetchedAt, attendanceSummaryAt: ams.moduleSnapshot?.fetchedAt ?? null },
       ebridge: { ...status(ebridge.phase), coursesAt: ebridge.coursesAt, timetableAt: ebridge.timetableAt, examsAt: ebridge.examsAt },
       // Public floor metadata being ready does not imply an authenticated session.
-      library: { ...status(library.booking.phase), floorsAt: library.fetchedAt },
+      library: { ...status(library.booking.phase), floorsAt: library.fetchedAt, bookingSuspension: library.bookingSuspension },
       ...(this.sources.lmc ? { lmc: (() => { const state = this.sources.lmc!.getState(); return { ...status(state.phase), coursesAt: state.coursesAt, notificationsAt: state.notificationsAt, submitEnabled: state.submitEnabled } })() } : {}),
       ...(this.sources.mail ? { mail: (() => { const state = this.sources.mail!.getState(); return { ...status(state.phase), sendEnabled: state.sendEnabled, message: state.message } })() } : {})
     })
@@ -504,13 +505,14 @@ export class CampusQueries {
     const phase = this.sources.library.getState().booking.phase
     if (!(error instanceof LibraryError)) return this.unavailable('Seatbookings', phase, '图书馆查询未能完成，请在桌面应用检查连接。')
     if (error.kind === 'auth') return this.loginNeeded('Seatbookings', phase, error.message)
-    const code = error.kind === 'validation' ? 'invalid_request' : error.kind === 'rate-limit' ? 'rate_limited' : 'data_unavailable'
+    const code = error.kind === 'booking-suspended' ? 'booking_suspended' : error.kind === 'validation' ? 'invalid_request' : error.kind === 'rate-limit' ? 'rate_limited' : 'data_unavailable'
     return this.unavailable('Seatbookings', phase, error.message, code)
   }
 
-  private readLibrarySeats(query: SeatSearch): Promise<Awaited<ReturnType<CampusSources['library']['readSeats']>> | undefined> {
+  private readLibrarySeats(query: SeatSearch, forBooking = false): Promise<Awaited<ReturnType<CampusSources['library']['readSeats']>> | undefined> {
     const service = this.sources.library
     return this.readLive('library', async () => {
+      if (forBooking) await service.checkBookingPermission()
       if (!service.getState().fetchedAt) await this.once('library', () => service.refresh())
       return service.readSeats(query)
     })
@@ -522,11 +524,12 @@ export class CampusQueries {
       if (!query) return this.unavailable('Seatbookings', 'connected', '请输入有效的未来起止时间，或省略时间查询今天现在至 22:00。', 'invalid_time')
       try {
         const data = await this.readLibrarySeats(query)
-        const phase = this.phase('library')
+        const { booking, bookingSuspension } = this.sources.library.getState()
+        const phase = booking.phase
         if (!data) return this.loginNeeded('Seatbookings', phase, '请先在桌面应用连接图书馆账号。')
         const { query: used, seats, fetchedAt } = data
         return this.result('Seatbookings', phase, fetchedAt, null, {
-          ...used, availableCount: seats.filter(seat => seat.available).length,
+          ...used, bookingSuspension, availableCount: seats.filter(seat => seat.available).length,
           seats: seats.map(({ id, name, ...seat }) => ({ seatId: id, seatNumber: name, ...seat }))
         })
       } catch (error) { return this.libraryFailure(error) }
@@ -575,7 +578,7 @@ export class CampusQueries {
         const query = this.seatWindow(input)
         if (!query) return this.unavailable('Seatbookings', phase, '请输入有效的未来起止时间，或省略时间预约今天现在至 22:00。', 'invalid_time')
         try {
-          const data = await this.readLibrarySeats(query)
+          const data = await this.readLibrarySeats(query, true)
           if (!data) return this.loginNeeded('Seatbookings', this.phase('library'), '请先在桌面应用连接图书馆账号。')
           const { query: used, seats } = data
           const matches = seats.filter(seat => 'seatId' in input ? seat.id === input.seatId : seat.name.trim().toLowerCase() === input.seatNumber.toLowerCase())
