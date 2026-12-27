@@ -2,7 +2,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentInstallStatus } from '../shared/mcp.ts'
-import { isCampusConnector, isRecord, readAgentConfig, writeAgentConfig } from './agent-config.ts'
+import { connectorDisabled, headerPairing, isCampusConnector, isRecord, readAgentConfig, writeAgentConfig } from './agent-config.ts'
 import { inspectAgentKey, saveAgentKey } from './windows-agent-key.ts'
 
 export function kimiConfigEntry(url: string): { url: string; bearerTokenEnvVar: string } {
@@ -34,8 +34,13 @@ export async function inspectKimiAgent(token: string): Promise<AgentInstallStatu
   const locations = [{ label: '配置文件', path }]
   try {
     const { servers } = await readConfig(path)
-    if (isCampusConnector(servers.xjtlu)) return { installation: 'installed', pairing: await inspectAgentKey(token), locations, removable: true }
-    if ('xjtlu' in servers) return { installation: 'partial', detail: '已有同名连接器指向其他服务。', locations, removable: false }
+    const entry = servers.xjtlu
+    if (isCampusConnector(entry)) {
+      const pairing = entry.bearerTokenEnvVar === 'XJTLU_MCP_TOKEN' ? await inspectAgentKey(token)
+        : 'bearerTokenEnvVar' in entry ? 'unpaired' : headerPairing(entry, token)
+      return { installation: connectorDisabled(entry) ? 'disabled' : 'installed', pairing, locations, removable: true }
+    }
+    if ('xjtlu' in servers) return { installation: 'partial', conflict: true, detail: '已有同名连接器指向其他服务。', locations, removable: false }
     return { installation: 'not-installed', locations, removable: false }
   } catch { return { installation: 'unknown', detail: '无法读取 Kimi Code 配置。', locations, removable: false } }
 }
@@ -43,6 +48,7 @@ export async function inspectKimiAgent(token: string): Promise<AgentInstallStatu
 export async function writeKimiConfig(url: string): Promise<void> {
   const path = configPath()
   const { original, config, servers } = await readConfig(path)
+  if ('xjtlu' in servers && !isCampusConnector(servers.xjtlu)) throw new Error('已有同名连接器指向其他服务。')
   const entry = kimiConfigEntry(url)
   if (isDeepStrictEqual(servers.xjtlu, entry)) return
   const next = { ...config, mcpServers: { ...servers, xjtlu: entry } }

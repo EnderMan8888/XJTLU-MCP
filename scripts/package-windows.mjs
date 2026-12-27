@@ -54,7 +54,21 @@ async function copyDependency(name, from, target) {
   for (const child of Object.keys(dep.dependencies || {})) await copyDependency(child, source, destination)
 }
 for (const dependency of Object.keys(pkg.dependencies || {})) await copyDependency(dependency, root, appDir)
-await writeFile(join(stage, '使用说明.txt'), `XJTLU-MCP V${pkg.version}\r\n\r\n请完整解压文件夹，再双击 XJTLU-MCP.exe。无需安装 Node.js 或 Electron。\r\n首次使用请在“账号与设置”保存学校账号，验证提示按学校网页完成。\r\n账号和会话保存在当前 Windows 用户的 AppData 中，不随本压缩包分发。\r\n请保留文件夹内的 DLL、resources、locales 及许可证文件。\r\n本版本未作代码签名；请核对下载来源及 SHA256。\r\n`)
+const guide = [
+  'XJTLU-MCP v' + pkg.version, '',
+  '完整解压后，双击 XJTLU-MCP.exe。无需安装 Node.js 或 Electron。',
+  '可在工作台右上角切换语言。在“账号与设置”保存学校账号，按学校网页提示完成验证。',
+  '账号和会话保存在当前 Windows 用户的 AppData 中。',
+  '请保留文件夹内的 DLL、resources、locales 及许可证文件。',
+  '本版本未作代码签名。请核对下载来源和 SHA-256 校验值。', '',
+  'Extract the entire ZIP, then open XJTLU-MCP.exe. No separate installation of Node.js or Electron is required.',
+  'Choose English in the top right. Open Account & settings to save your university sign-in details.',
+  'Complete any verification steps on the university sign-in page.',
+  'Your sign-in details and sessions stay in AppData under your Windows profile.',
+  'Keep the DLLs, resources, locales and licence files in the extracted folder.',
+  'This build is unsigned. Check the download source and SHA-256 checksum before running it.', ''
+]
+await writeFile(join(stage, '使用说明.txt'), guide.join('\r\n'))
 const build = await mkdtemp(join(root, 'dist', '.windows-build-'))
 const versionSource = join(build, 'Version.cs')
 const { version: electronVersion } = JSON.parse(await readFile(join(runtime, '..', 'package.json'), 'utf8'))

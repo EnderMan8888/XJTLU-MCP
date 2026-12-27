@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n'
 import { createElement, Fragment, useMemo, type ReactNode } from 'react'
 import type { MailMessage } from '../../shared/mail'
 
@@ -46,9 +47,9 @@ function bodyContent(html: string): ReactNode[] {
 
 export function MailBody({ message }: { message: MailMessage | null }): React.JSX.Element {
   const content = useMemo(() => {
-    if (!message?.body.trim()) return '这封邮件没有正文。'
+    if (!message?.body.trim()) return null
     return message.bodyType === 'html' ? bodyContent(message.body) : message.body.replace(/\r\n?/g, '\n').trim()
   }, [message])
   return <div className={message?.bodyType === 'html' ? 'mail-body mail-body-html' : 'mail-body mail-body-text'}
-    aria-busy={!message}>{message ? content : '正在读取正文…'}</div>
+    aria-busy={!message}>{message ? content ?? t('这封邮件没有正文。') : t('正在读取正文…')}</div>
 }

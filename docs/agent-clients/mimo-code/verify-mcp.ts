@@ -5,10 +5,11 @@
 // 服务端使用与生产一致的 src/mcp/server.ts 实现，监听随机本机端口；
 // 客户端按 mimocode.json 的 mcp.xjtlu 配置形态解析
 //   headers.Authorization: "Bearer {env:XJTLU_MCP_TOKEN}"
-// 后发起 Streamable HTTP 连接，核对 16 项工具、get_connection_status 调用、
+// 后发起 Streamable HTTP 连接，核对 工作台当前工具、get_connection_status 调用、
 // 错误密钥拒绝与正确密钥恢复。仅输出脱敏状态与数量。
 
 import assert from 'node:assert/strict'
+import pkg from '../../../package.json' with { type: 'json' }
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { CampusQueries, type CampusSources } from '../../../src/mcp/campus-queries.ts'
 import { MCP_TOOL_NAMES, startCampusMcp } from '../../../src/mcp/server.ts'
@@ -39,6 +40,7 @@ function fixture() {
     library: {
       getState: () => structuredClone(library),
       refresh: async () => {},
+      checkBookingPermission: async () => {},
       readSeats: async query => ({ query, fetchedAt: stamp, seats: [] }),
       getReservations: async () => [],
       agentBookings: { get: () => undefined, request: () => null }
@@ -47,6 +49,8 @@ function fixture() {
       getState: () => structuredClone(lmc),
       refresh: async () => {},
       loadCourse: async () => {},
+      loadCourseGrades: async () => {},
+      loadActivityResult: async () => {},
       loadFolder: async () => {},
       readNotificationRange: async () => ({ notifications: [], fetchedAt: stamp, complete: true, issue: null }),
       startDownload: async () => null
@@ -61,7 +65,7 @@ function resolveAuth(template: string): string {
 }
 
 async function connect(url: string, authHeader: string): Promise<Client> {
-  const client = new Client({ name: 'mimo-code-verify', version: '1.0.0' })
+  const client = new Client({ name: 'mimo-code-verify', version: pkg.version })
   await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: authHeader } } }))
   return client
 }
@@ -69,9 +73,9 @@ async function connect(url: string, authHeader: string): Promise<Client> {
 async function main() {
   // 虚构密钥由启动本脚本的进程通过环境变量传入，验证“环境变量由启动进程继承”。
   const key = process.env.XJTLU_MCP_TOKEN ?? ''
-  const wrongKey = 'e1'.repeat(32)
+  const wrongKey = (key[0] === 'a' ? 'b' : 'a') + key.slice(1)
   assert.match(key, /^[a-f0-9]{64}$/, '请先在启动进程设置 64 位十六进制虚构密钥 XJTLU_MCP_TOKEN')
-  const server = await startCampusMcp(fixture(), key, '2.0.0', 0)
+  const server = await startCampusMcp(fixture(), key, pkg.version, 0)
   const summary: Record<string, unknown> = { serverUrl: server.url.replace(/:\d+/, ':<port>'), checks: {} }
   const checks = summary.checks as Record<string, unknown>
   try {
@@ -85,34 +89,36 @@ async function main() {
     assert.equal(checks.envMissingRejected, true)
     process.env.XJTLU_MCP_TOKEN = original
 
-    // 2. 启动进程继承正确密钥：发现 16 项工具并调用 get_connection_status。
+    // 2. 启动进程继承正确密钥：发现 工作台当前工具并调用 get_connection_status。
     const authHeader = resolveAuth('Bearer {env:XJTLU_MCP_TOKEN}')
     assert.equal(authHeader, `Bearer ${key}`)
     const client = await connect(server.url, authHeader)
     const tools = await client.listTools()
     checks.toolCount = tools.tools.length
     checks.toolNames = tools.tools.map(tool => tool.name)
-    assert.equal(tools.tools.length, 16)
+    assert.equal(tools.tools.length, MCP_TOOL_NAMES.length)
     assert.deepEqual(tools.tools.map(tool => tool.name), [...MCP_TOOL_NAMES])
     const status = await client.callTool({ name: 'get_connection_status', arguments: {} })
     checks.getStatusIsError = status.isError === true
     checks.getStatusHasData = !!(status.structuredContent as { data?: unknown } | undefined)?.data
     assert.equal(status.isError, false)
+    const { data } = status.structuredContent as { data: { serverVersion?: string; integrations?: { mimo?: { version?: string } } } }
+    checks.mimoVersion = data.integrations?.mimo?.version
+    assert.equal(checks.mimoVersion, pkg.version)
+    assert.equal(data.serverVersion, pkg.version)
     await client.close()
 
     // 3. 错误密钥被拒绝（Bearer 认证错误）。
     let wrongRejected = false
-    let wrongError = ''
-    try { await connect(server.url, `Bearer ${wrongKey}`) } catch (error) { wrongRejected = true; wrongError = String((error as Error).message ?? error).slice(0, 120) }
+    try { await connect(server.url, `Bearer ${wrongKey}`) } catch { wrongRejected = true }
     checks.wrongKeyRejected = wrongRejected
-    checks.wrongKeyError = wrongError.replace(wrongKey, '<redacted>')
     assert.equal(wrongRejected, true)
 
     // 4. 换回正确密钥恢复连接。
     const recovered = await connect(server.url, resolveAuth('Bearer {env:XJTLU_MCP_TOKEN}'))
     const again = await recovered.listTools()
     checks.recoveredToolCount = again.tools.length
-    assert.equal(again.tools.length, 16)
+    assert.equal(again.tools.length, MCP_TOOL_NAMES.length)
     await recovered.close()
 
     checks.passed = true

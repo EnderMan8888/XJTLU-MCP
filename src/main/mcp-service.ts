@@ -6,17 +6,22 @@ import { antigravityConfigEntry } from './antigravity.ts'
 import { kimiConfigEntry } from './kimi-code.ts'
 
 export class McpService {
-  private state: McpStatus = { phase: 'stopped', url: null, message: 'Agent 连接尚未开启。', tools: [...MCP_TOOL_NAMES] }
+  private state: McpStatus
   private listener: Awaited<ReturnType<typeof startCampusMcp>> | null = null
   private token = ''
   private tail: Promise<void> = Promise.resolve()
   private disposed = false
   private queries: CampusQueries
   private keys: Pick<McpKeyStore, 'readOrCreate' | 'rotate'>
-  private version: string
   private publish: (state: McpStatus) => void
   private port: number
-  constructor(queries: CampusQueries, keys: Pick<McpKeyStore, 'readOrCreate' | 'rotate'>, version: string, publish: (state: McpStatus) => void, port = MCP_PORT) { this.queries = queries; this.keys = keys; this.version = version; this.publish = publish; this.port = port }
+  constructor(queries: CampusQueries, keys: Pick<McpKeyStore, 'readOrCreate' | 'rotate'>, version: string, publish: (state: McpStatus) => void, port = MCP_PORT) {
+    this.queries = queries
+    this.keys = keys
+    this.state = { version, phase: 'stopped', url: null, message: 'Agent 连接尚未开启。', tools: [...MCP_TOOL_NAMES] }
+    this.publish = publish
+    this.port = port
+  }
   getStatus(): McpStatus { return structuredClone(this.state) }
   private update(next: Partial<McpStatus>): void { this.state = { ...this.state, ...next }; this.publish(this.getStatus()) }
   private enqueue<T>(operation: () => Promise<T>): Promise<T> { const result = this.tail.then(operation); this.tail = result.then(() => {}, () => {}); return result }
@@ -24,13 +29,21 @@ export class McpService {
   private async start(rotate = false): Promise<void> {
     if (this.disposed) return
     this.update({ phase: 'starting', url: null, message: '正在开启本机 Agent 连接…' })
+    let keyReady = false
     try {
       const token = rotate ? await this.keys.rotate() : await this.keys.readOrCreate()
-      const listener = await startCampusMcp(this.queries, token, this.version, this.port)
+      keyReady = true
+      const listener = await startCampusMcp(this.queries, token, this.state.version, this.port)
       if (this.disposed) { await listener.close(); return }
       this.listener = listener; this.token = token
       this.update({ phase: 'ready', url: listener.url, message: `已开启，可向本机 Agent 提供 ${MCP_TOOL_NAMES.length} 项校园工具。` })
-    } catch { this.update({ phase: 'error', url: null, message: 'Agent 连接未能开启。请检查端口 39527 是否被占用，或重置访问密钥后重试。' }) }
+    } catch {
+      const message = rotate
+        ? keyReady ? '密钥已重置，但连接未能开启。请检查端口 39527，重新开启连接后再配对。' : '密钥重置失败。请检查本机密钥存储后重试。'
+        : 'Agent 连接未能开启。请检查端口 39527 是否被占用，或重置访问密钥后重试。'
+      this.update({ phase: 'error', url: null, message })
+      if (rotate) throw new Error(message)
+    }
   }
   setEnabled(enabled: boolean): Promise<void> {
     return this.enqueue(async () => {

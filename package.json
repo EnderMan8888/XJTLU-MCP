@@ -1,6 +1,6 @@
 {
   "name": "xjtlu-mcp",
-  "version": "3.4.3",
+  "version": "4.0.0",
   "private": true,
   "description": "XJTLU campus hub for AMS attendance, eBridge timetables and library seat reservations",
   "type": "module",
@@ -9,11 +9,12 @@
     "dev": "electron-vite dev",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "build": "npm run typecheck && electron-vite build",
+    "check:versions": "node scripts/check-versions.mjs",
+    "build": "npm run check:versions && npm run typecheck && electron-vite build",
     "install:electron": "node node_modules/electron/install.js",
     "start": "node scripts/start.mjs",
     "package:win": "npm run build && node scripts/package-windows.mjs",
-    "package:codex-plugin": "node scripts/package-codex-plugin.mjs"
+    "package:codex-plugin": "npm run check:versions && node scripts/package-codex-plugin.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/node": "2.1.2",
@@ -21,6 +22,7 @@
     "jsonc-parser": "3.3.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "unpdf": "3.1.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {

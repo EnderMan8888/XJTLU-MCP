@@ -1,4 +1,5 @@
 import type { ConnectionPhase } from './ams'
+import type { CalendarState } from './academic-calendar.ts'
 
 export const EBRIDGE_ORIGIN = 'https://ebridge.xjtlu.edu.cn'
 export const EBRIDGE_ENTRY = `${EBRIDGE_ORIGIN}/`
@@ -46,7 +47,23 @@ export interface EbridgeExam {
   area: string
   entrance: string
 }
+
+function examStartMinutes(value: string): number {
+  const match = value.trim().match(/^(\d{1,2})[:.](\d{2})(?::\d{2})?\s*(am|pm)?/i)
+  if (!match || +match[2] >= 60) return Infinity
+  const hour = +match[1]
+  if (match[3] ? hour < 1 || hour > 12 : hour > 23) return Infinity
+  const clock = match[3] ? hour % 12 + (match[3].toLowerCase() === 'pm' ? 12 : 0) : hour
+  return clock * 60 + +match[2]
+}
+
+export function compareExams(a: EbridgeExam, b: EbridgeExam): number {
+  return (a.dateKey ?? '9999').localeCompare(b.dateKey ?? '9999') ||
+    examStartMinutes(a.startTime) - examStartMinutes(b.startTime) || a.code.localeCompare(b.code)
+}
+
 export interface EbridgeState {
+  calendar: CalendarState
   phase: ConnectionPhase
   message: string
   courses: EbridgeCourse[]
@@ -62,6 +79,7 @@ export interface EbridgeState {
 }
 export type EbridgeOverview = Pick<EbridgeState, EbridgeCacheView | 'coursesAt' | 'timetableAt' | 'examsAt' | 'timetableTerm'>
 export interface EbridgeBridge {
+  refreshCalendar(): Promise<void>
   getState(): Promise<EbridgeState>
   connect(): Promise<void>
   refresh(): Promise<void>
@@ -74,5 +92,5 @@ export interface EbridgeBridge {
   onState(listener: (state: EbridgeState) => void): () => void
 }
 export function initialEbridgeState(): EbridgeState {
-  return { phase: 'idle', message: '连接 eBridge，读取课程、课表、考试安排，并按需查询成绩。', courses: [], timetable: [], timetableTerm:null, exams: [], coursesAt: null, timetableAt: null, examsAt: null, grades: initialEbridgeGrades(), issues: { courses: null, timetable: null, exams: null, grades: null }, localCache: { enabled: false, restored: [], issue: null } }
+  return { calendar: { years: [], loading: false, issue: null }, phase: 'idle', message: '连接 eBridge，读取课程、课表、考试安排，并按需查询成绩。', courses: [], timetable: [], timetableTerm:null, exams: [], coursesAt: null, timetableAt: null, examsAt: null, grades: initialEbridgeGrades(), issues: { courses: null, timetable: null, exams: null, grades: null }, localCache: { enabled: false, restored: [], issue: null } }
 }

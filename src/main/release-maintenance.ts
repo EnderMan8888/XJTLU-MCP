@@ -11,6 +11,8 @@ import { inspectKimiAgent, uninstallKimiCode } from './kimi-code'
 import { inspectMimoAgent, uninstallMimo } from './mimo-code'
 import { inspectWorkbuddyAgent, uninstallWorkbuddy } from './workbuddy'
 import type { AgentInstallStatus } from '../shared/mcp'
+import { AutoReloginStore } from '../infrastructure/auto-relogin-store'
+import { english, setLanguage } from '../shared/i18n'
 
 const appData = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming')
 const userData = join(appData, 'XJTLU-MCP-AMS')
@@ -18,10 +20,13 @@ const appPath = resolve(fileURLToPath(new URL('.', import.meta.url)), '../..')
 const catalog = join(userData, 'agent-plugins', 'codex')
 const version = JSON.parse(await readFile(join(appPath, 'package.json'), 'utf8')).version
 
+const settings = new AutoReloginStore(userData)
+await settings.load()
+setLanguage(settings.getLanguage())
 const targets = [
   { name: 'ChatGPT / Codex', inspect: () => inspectCodexAgent(catalog, appPath, '', version), remove: () => cleanupCodexAgent(catalog) },
   { name: 'DeepSeek Harness', inspect: () => inspectDeepseekAgent(appData, '', version), remove: () => cleanupDeepseekAgent(appData, userData) },
-  { name: '腾讯 WorkBuddy', inspect: () => inspectWorkbuddyAgent(''), remove: uninstallWorkbuddy },
+  { name: english() ? 'Tencent WorkBuddy' : '腾讯 WorkBuddy', inspect: () => inspectWorkbuddyAgent(''), remove: uninstallWorkbuddy },
   { name: 'Xiaomi MiMo Code', inspect: () => inspectMimoAgent('', version), remove: () => removeConnector(() => inspectMimoAgent('', version), uninstallMimo) },
   { name: 'Kimi Code', inspect: () => inspectKimiAgent(''), remove: () => removeConnector(() => inspectKimiAgent(''), uninstallKimiCode) },
   { name: 'Antigravity', inspect: () => inspectAntigravityAgent(''), remove: uninstallAntigravity }
@@ -66,26 +71,33 @@ async function go(): Promise<void> {
     try {
       if (mode === 'inspect') {
         const status = await client.inspect()
-        const label = status.removable ? '将核对并移除' : status.installation === 'not-installed' ? '未安装' : '卸载时进一步核对'
+        const label = english()
+          ? status.removable ? 'Will verify and remove' : status.installation === 'not-installed' ? 'Not installed' : 'Will check during uninstall'
+          : status.removable ? '将核对并移除' : status.installation === 'not-installed' ? '未安装' : '卸载时进一步核对'
         console.log(client.name + ' · ' + label)
-      } else console.log(client.name + ' · ' + (await client.remove() ? '已移除' : '未发现工作台安装的接入项'))
+      } else {
+        const removed = await client.remove()
+        console.log(client.name + ' · ' + (english()
+          ? removed ? 'Removed' : 'No XJTLU-MCP connector found'
+          : removed ? '已移除' : '未发现工作台安装的接入项'))
+      }
     } catch {
       pending = true
-      console.log(client.name + ' · 待处理。请完全退出该客户端，检查接入配置后重试。')
+      console.log(client.name + (english() ? ' · Quit this client, check its connector settings and try again.' : ' · 待处理。请完全退出该客户端，检查接入配置后重试。'))
     }
   }
   if (mode === 'remove' && !pending) {
     await removeUnusedKeys().catch(() => {
       pending = true
-      console.log('Windows 用户环境变量 · 暂无法核对或清理，请重试。')
+      console.log(english() ? 'Couldn’t check or clear the Windows user environment variables. Please try again.' : 'Windows 用户环境变量 · 暂无法核对或清理，请重试。')
     })
   }
-  console.log('豆包 · 若手动添加过本机连接器，请在「管理 → 连接器」核对 xjtlu（127.0.0.1:39527/mcp）并移除。')
+  console.log(english() ? 'Doubao · If you added xjtlu manually, remove the connector for 127.0.0.1:39527/mcp under Manage → Connectors.' : '豆包 · 若手动添加过本机连接器，请在「管理 → 连接器」核对 xjtlu（127.0.0.1:39527/mcp）并移除。')
   if (mode === 'remove' && pending) process.exitCode = 2
 }
 
 try { await go() }
 catch {
-  console.log('无法完成本机维护。请确认工作台和 Agent 客户端已退出后重试。')
+  console.log(english() ? 'Maintenance failed. Quit XJTLU-MCP and your agent apps, then try again.' : '无法完成本机维护。请确认工作台和 Agent 客户端已退出后重试。')
   process.exitCode = 1
 }

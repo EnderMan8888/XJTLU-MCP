@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto'
+import { integrationVersions } from '../shared/mcp.ts'
 import { canRetrySchoolLogin, type AmsState, type ConnectionPhase } from '../shared/ams.ts'
-import type { EbridgeState } from '../shared/ebridge.ts'
+import { compareExams, type EbridgeState } from '../shared/ebridge.ts'
 import type { AgentBooking, LibraryBookingResult, LibraryReservation, LibraryReservationAction, LibrarySeat, LibraryState, SeatSearch, SeatSelection } from '../shared/library.ts'
-import type { ModuleAttendanceSnapshot } from '../shared/modules.ts'
 import { isSignInNotice, LmcAssignmentDeclarationError, LMC_SUBMISSION_TYPES, type LmcAssignmentUpload, type LmcNotificationAttachment, type LmcNotificationRange, type LmcState } from '../shared/lmc.ts'
-import { academicTermOn, beijingDate } from '../shared/academic-calendar.ts'
+import { academicTermOn, beijingDate, calendarOn, examWeekOn, NON_TEACHING_DAY } from '../shared/academic-calendar.ts'
+import { academicLabel, gradeHeading, gradeLabels, lmcGradeRow } from '../shared/i18n/academic.ts'
+import { bookingStatus, msg, redactedText } from '../shared/i18n/index.ts'
 import { libraryNowWindow } from '../shared/library-time.ts'
 import { LibraryError } from '../providers/library.ts'
 import { ebridgeTimetableForDate } from '../shared/ebridge-timetable.ts'
-import { amsRelativeDays, matchModuleAttendance, moduleAttendanceLabels } from '../shared/module-attendance.ts'
+import { amsRelativeDays, attendanceForDay, matchModuleAttendance, moduleAttendanceLabels } from '../shared/module-attendance.ts'
 import type { AutoRelogin } from '../services/auto-relogin.ts'
 import { LmcSavePathError } from '../infrastructure/lmc-save-path.ts'
 import { UploadFileError } from '../infrastructure/upload-file.ts'
@@ -79,7 +81,7 @@ function validDate(date: string): boolean {
 }
 // Error descriptions can contain upstream URLs. Never forward session links.
 const safeMessage = (message: string | null): string | null => message?.replace(/https?:\/\/[^\s<>]+/gi, '[学校链接]') ?? null
-const calendarIssue = (message: string | null): string | null => message === '所选日期不在校历教学日内。' ? null : message
+const calendarIssue = (message: string | null): string | null => message === NON_TEACHING_DAY ? null : message
 const canConnect = (phase: ConnectionPhase): boolean => phase === 'idle' || canRetrySchoolLogin(phase)
 const semesterNumber = (period: string): number | null => Number(period.trim().match(/^(?:SEM(?:ESTER)?\s*)?([12])$/i)?.[1]) || null
 const yearKey = (year: string): string => year.trim().replace(/^(20\d{2})\/20(\d{2})$/, '$1/$2')
@@ -116,7 +118,7 @@ export class CampusQueries {
   }
   private result(source: string, phase: ConnectionPhase, stamp: string | null, issue: string | null, data: Record<string, unknown> | null, code: string | null = null): QueryResult {
     return {
-      ok: code === null, code, message: safeMessage(issue), source, timezone: 'Asia/Shanghai', fetchedAt: stamp,
+      ok: code === null, code, message: msg(safeMessage(issue)), source, timezone: 'Asia/Shanghai', fetchedAt: stamp,
       stale: !this.usable(stamp) || this.now() - Date.parse(stamp!) > MCP_CACHE_MAX_AGE || phase !== 'connected' || !!issue,
       complete: code === null && !issue && phase === 'connected', data
     }
@@ -178,22 +180,30 @@ export class CampusQueries {
     return null
   }
 
-  getConnectionStatus(): QueryResult {
+  getConnectionStatus(serverVersion?: string): QueryResult {
     const ams = this.sources.ams.getState(), ebridge = this.sources.ebridge.getState(), library = this.sources.library.getState()
+    const today = beijingDate(this.now())
+    const calendar = calendarOn(today, ebridge.calendar.years)
     const status = (phase: ConnectionPhase) => ({
       phase, connected: phase === 'connected',
       needsLogin: ['credentials-required', 'expired', 'verification-required', 'manual-login-required', 'idle'].includes(phase) ? true : phase === 'connected' ? false : null,
       needsVerification: phase === 'verification-required',
-      action: phase === 'connected' ? null : phase === 'verification-required' ? '在桌面应用的学校窗口完成验证。' : phase === 'credentials-required' ? '在桌面应用首页设置学校账号。' : canConnect(phase) ? '可调用 reconnect_source 自动重试。' : '连接正在进行，请稍后查询状态。'
+      action: msg(phase === 'connected' ? null : phase === 'verification-required' ? '在桌面应用的学校窗口完成验证。' : phase === 'credentials-required' ? '在桌面应用首页设置学校账号。' : canConnect(phase) ? '可调用 reconnect_source 自动重试。' : '连接正在进行，请稍后查询状态。')
     })
     return this.result('campus', 'connected', new Date(this.now()).toISOString(), null, {
       checkedAt: new Date(this.now()).toISOString(),
+      ...(serverVersion ? { serverVersion, integrations: integrationVersions(serverVersion) } : {}),
+      academicCalendar: {
+        source: 'XJTLU Student Academic Calendar', date: today, year: calendar?.year ?? null,
+        examWeek: examWeekOn(today, ebridge.calendar.years), fetchedAt: calendar?.fetchedAt ?? null,
+        loading: ebridge.calendar.loading, message: msg(ebridge.calendar.issue)
+      },
       ams: { ...status(ams.phase), timetableAt: ams.fetchedAt, attendanceSummaryAt: ams.moduleSnapshot?.fetchedAt ?? null },
       ebridge: { ...status(ebridge.phase), coursesAt: ebridge.coursesAt, timetableAt: ebridge.timetableAt, examsAt: ebridge.examsAt },
       // Public floor metadata being ready does not imply an authenticated session.
       library: { ...status(library.booking.phase), floorsAt: library.fetchedAt, bookingSuspension: library.bookingSuspension },
       ...(this.sources.lmc ? { lmc: (() => { const state = this.sources.lmc!.getState(); return { ...status(state.phase), coursesAt: state.coursesAt, notificationsAt: state.notificationsAt, submitEnabled: state.submitEnabled } })() } : {}),
-      ...(this.sources.mail ? { mail: (() => { const state = this.sources.mail!.getState(); return { ...status(state.phase), sendEnabled: state.sendEnabled, message: state.message } })() } : {})
+      ...(this.sources.mail ? { mail: (() => { const state = this.sources.mail!.getState(); return { ...status(state.phase), sendEnabled: state.sendEnabled, message: msg(safeMessage(state.message)) } })() } : {})
     })
   }
 
@@ -330,10 +340,10 @@ export class CampusQueries {
       const issue = await this.refresh('ebridge', !!input.refresh)
       const state = this.sources.ebridge.getState()
       if (!this.usable(state.coursesAt)) return this.unavailable('eBridge Modules', state.phase, '尚未读取课程列表，请先在桌面应用连接 eBridge。')
-      const term = academicTermOn(beijingDate(this.now()))
+      const term = academicTermOn(beijingDate(this.now()), state.calendar.years)
       const year = term?.year ?? state.timetableTerm?.year ?? state.courses.map(course => yearKey(course.year)).filter(year => /^20\d{2}\/\d{2}$/.test(year)).sort().at(-1) ?? null
       const modules = state.courses.filter(course => !year || !course.year || yearKey(course.year) === year).map(course => ({
-        moduleCode: course.code, title: course.title, year: course.year, semester: course.semester, credits: course.credits, status: course.status
+        moduleCode: course.code, title: redactedText(course.title), year: course.year, semester: academicLabel(course.semester), credits: course.credits, status: academicLabel(course.status)
       }))
       return this.result('eBridge Modules', state.phase, state.coursesAt, state.issues.courses || issue, { year, modules })
     })
@@ -355,7 +365,7 @@ export class CampusQueries {
       const recordsAt = this.usable(grades.recordsAt) ? grades.recordsAt : null
       const componentsAt = this.usable(grades.componentsAt) ? grades.componentsAt : null
       if (!recordsAt && !componentsAt) return this.unavailable(source, state.phase, issue || state.issues.grades || '尚未读取成绩，请先连接 eBridge。')
-      const term = scope === 'current' ? academicTermOn(beijingDate(this.now())) ?? state.timetableTerm : null
+      const term = scope === 'current' ? academicTermOn(beijingDate(this.now()), state.calendar.years) ?? state.timetableTerm : null
       if (scope === 'current' && !term) return this.unavailable(source, state.phase, '无法确认当前学期，请刷新 eBridge 或查询所有成绩。', 'term_unavailable')
       const records = (recordsAt ? grades.records : []).filter(row => !term || yearKey(row.year) === term.year && semesterNumber(row.period) === term.semester)
       const recentComponents = componentsAt ? grades.components : []
@@ -386,7 +396,7 @@ export class CampusQueries {
         !recordsAt || !componentsAt ? '分项成绩或完整记录尚未读齐。' : null,
         unmatchedModules ? `${unmatchedModules} 门课的分项成绩尚无法确认学期，可在所有成绩中查看。` : null].filter(Boolean).join(' ') || null
       return this.result(source, state.phase, [recordsAt, componentsAt].filter((stamp): stamp is string => !!stamp).sort()[0], issues,
-        { scope, term, recordsAt, componentsAt, records, componentMarks })
+        { scope, term, recordsAt, componentsAt, records: records.map(gradeLabels), componentMarks: componentMarks.map(gradeLabels) })
     })
   }
 
@@ -399,9 +409,10 @@ export class CampusQueries {
       if (!this.usable(state.timetableAt)) return this.unavailable('eBridge Timetable', state.phase, '尚无可用课表，请先在桌面应用连接或刷新 eBridge。')
       const day = ebridgeTimetableForDate(state, date)
       if (!day.known) return this.unavailable('eBridge Timetable', state.phase, day.message ?? '无法确认该日期的课表。', 'calendar_unavailable')
-      return this.result('eBridge Timetable', state.phase, state.timetableAt, state.issues.timetable || refreshIssue || calendarIssue(day.message), {
-        date, teachingWeek: day.week, term: state.timetableTerm, calendarNote: day.message,
-        courses: day.rows.map(row => ({ moduleCode: row.code, title: row.title, date, time: row.time, room: row.room, teachingGroup: row.group, type: row.type }))
+      return this.result('eBridge Timetable', state.phase, state.timetableAt, state.issues.timetable || refreshIssue || calendarIssue(day.message) || state.calendar.issue, {
+        date, teachingWeek: day.week, term: state.timetableTerm, calendarNote: msg(day.message),
+        examWeek: examWeekOn(date, state.calendar.years), calendarFetchedAt: calendarOn(date, state.calendar.years)?.fetchedAt ?? null,
+        courses: day.rows.map(row => ({ moduleCode: row.code, title: row.title, date, time: row.time, room: row.room, teachingGroup: row.group, type: academicLabel(row.type) }))
       })
     })
   }
@@ -416,8 +427,9 @@ export class CampusQueries {
       const unknown = state.exams.some(exam => !exam.dateKey)
       return this.result('eBridge Examinations', state.phase, state.examsAt, state.issues.exams || refreshIssue || (unknown ? '部分考试日期无法识别，请在桌面应用核对原表。' : null), {
         date: date ?? null,
-        exams: state.exams.filter(exam => !date || exam.dateKey === date).sort((a, b) => (a.dateKey ?? '9999').localeCompare(b.dateKey ?? '9999') || a.startTime.localeCompare(b.startTime)).map(exam => ({
-          moduleCode: exam.code, title: exam.title, date: exam.dateKey, sourceDate: exam.date, day: exam.day,
+        ...(date && { examWeek: examWeekOn(date, state.calendar.years), calendarFetchedAt: calendarOn(date, state.calendar.years)?.fetchedAt ?? null }),
+        exams: state.exams.filter(exam => !date || exam.dateKey === date).sort(compareExams).map(exam => ({
+          moduleCode: exam.code, title: exam.title, date: exam.dateKey, sourceDate: exam.date, day: academicLabel(exam.day),
           admissionTime: exam.admissionTime, startTime: exam.startTime, duration: exam.duration, room: exam.room, seat: exam.seat, area: exam.area, entrance: exam.entrance
         }))
       })
@@ -448,24 +460,23 @@ export class CampusQueries {
       const day = ebridgeTimetableForDate(ebridge, date)
       if (!day.known || !ebridge.timetableTerm) return this.unavailable('AMS Module Detail', ebridge.phase, day.message ?? '无法确认当天课程。', 'calendar_unavailable')
       const term = { academicYear: ebridge.timetableTerm.year, semester: `SEM${ebridge.timetableTerm.semester}` }
-      const matchesTerm = (snapshot: ModuleAttendanceSnapshot | null | undefined): snapshot is ModuleAttendanceSnapshot => !!snapshot && snapshot.date === date && snapshot.term.academicYear === term.academicYear && snapshot.term.semester === term.semester && this.usable(snapshot.fetchedAt) && day.rows.every(row => snapshot.moduleCodes.includes(row.code))
       let state = this.sources.ams.getState()
-      const cached = state.scheduleAttendance[date]
+      let cached = attendanceForDay(state, day, ebridge.timetableTerm)
       let recordIssue: string | null = null
-      if (day.rows.length && (input.refresh || (!matchesTerm(cached) && !matchesTerm(state.moduleAttendance)))) {
+      if (day.rows.length && (input.refresh || !this.usable(cached?.fetchedAt ?? null))) {
         try { await this.once(`records:${date}:${ebridge.timetableAt}`, async () => { await this.readLive('ams', () => this.sources.ams.loadScheduleAttendance(date, ebridge)) }) }
         catch { recordIssue = '单节考勤未能更新，保留先前可用结果。' }
         state = this.sources.ams.getState()
+        cached = attendanceForDay(state, day, ebridge.timetableTerm)
       }
-      const current = state.scheduleAttendance[date]
-      const snapshot = matchesTerm(current) ? current : matchesTerm(state.moduleAttendance) ? state.moduleAttendance : null
+      const snapshot = cached && this.usable(cached.fetchedAt) ? cached : null
       const matches = matchModuleAttendance(day.rows.map(row => ({ moduleCode: row.code, date, time: row.time, teachingGroup: `${row.type} ${row.group}` })), snapshot?.records ?? [])
-      const issue = [...refreshIssues, recordIssue, ebridge.issues.timetable, calendarIssue(day.message), snapshot?.issue, snapshot?.loading ? '单节考勤仍在读取。' : null, !snapshot && day.rows.length ? '尚未取得该日期的 AMS Module 考勤记录，不推断出勤状态。' : null].filter(Boolean).join(' ') || null
+      const issue = [...refreshIssues, recordIssue, ebridge.issues.timetable, calendarIssue(day.message), ebridge.calendar.issue, snapshot?.issue, snapshot?.loading ? '单节考勤仍在读取。' : null, !snapshot && day.rows.length ? '尚未取得该日期的 AMS Module 考勤记录，不推断出勤状态。' : null].filter(Boolean).join(' ') || null
       const result = this.result('AMS Module Detail + eBridge Timetable', state.phase, snapshot?.fetchedAt ?? null, issue, {
-        date, term, timetableAt: ebridge.timetableAt, supportedDates, calendarNote: day.message,
+        date, term, timetableAt: ebridge.timetableAt, supportedDates, calendarNote: msg(day.message),
         records: day.rows.map((row, index) => {
           const record = matches[index], attendance = record?.attendance ?? (snapshot ? 'unmatched' : 'unavailable')
-          return { moduleCode: row.code, title: row.title, date, time: row.time, room: row.room, teachingGroup: row.group, attendance, attendanceLabel: moduleAttendanceLabels[attendance], signTime: record?.attendance === 'present' ? record.signTime || null : null }
+          return { moduleCode: row.code, title: row.title, date, time: row.time, room: row.room, teachingGroup: row.group, attendance, attendanceLabel: msg(moduleAttendanceLabels[attendance]), signTime: record?.attendance === 'present' ? record.signTime || null : null }
         })
       }, !snapshot && day.rows.length ? 'data_unavailable' : null)
       result.complete &&= ebridge.phase === 'connected' && matches.every(Boolean)
@@ -545,7 +556,9 @@ export class CampusQueries {
         const reservations = await this.readLive('library', () => service.getReservations(date))
         const current = this.phase('library')
         if (!reservations) return this.loginNeeded('Seatbookings', current, '请先在桌面应用连接图书馆账号。')
-        return this.result('Seatbookings', current, new Date(this.now()).toISOString(), null, { date, reservations })
+        return this.result('Seatbookings', current, new Date(this.now()).toISOString(), null, {
+          date, reservations: reservations.map(row => ({ ...row, status: bookingStatus(row.status) }))
+        })
       } catch (error) { return this.libraryFailure(error) }
     })
   }
@@ -636,7 +649,10 @@ export class CampusQueries {
         return true
       }).sort((a, b) => b.createdAt!.localeCompare(a.createdAt!))
       const issue = range.issue || (!range.complete ? '通知未全部读取。' : undatedCount ? '部分通知未提供可识别的时间。' : null)
-      return this.result(source, phase, range.fetchedAt, issue, { from, to, hiddenSignInCount, notifications })
+      return this.result(source, phase, range.fetchedAt, issue, {
+        from, to, hiddenSignInCount,
+        notifications: notifications.map(item => ({...item, title: redactedText(item.title), body: redactedText(item.body)}))
+      })
     })
   }
 
@@ -653,7 +669,7 @@ export class CampusQueries {
       }
       if (!this.usable(state.coursesAt)) return this.unavailable(source, state.phase, state.issues.courses || issue || '请先在桌面应用连接 Learning Mall Core。')
       return this.result(source, state.phase, state.coursesAt, state.issues.courses || issue || (!state.coursesComplete ? '学校课程列表尚未全部读取。' : null),
-        { courses: state.courses.map(({ id, title, shortName }) => ({ courseId: id, title, shortName })) })
+        { courses: state.courses.map(({ id, title, shortName }) => ({ courseId: id, title: redactedText(title), shortName: redactedText(shortName) })) })
     })
   }
 
@@ -674,8 +690,8 @@ export class CampusQueries {
       if (!this.usable(module?.fetchedAt)) return this.unavailable(source, state.phase, issue || module?.issue || '课程目录尚未读取，请确认 LMC 已连接。')
       if (!input.folderId) {
         return this.result(source, state.phase, module.fetchedAt, module.issue || issue, {
-          courseId: course.id, title: course.title,
-          activities: module.activities.map(({ id, ...activity }) => ({ ...activity, activityId: id, fileId: activity.downloadable ? id : null, folderId: activity.type === 'folder' ? id : null }))
+          courseId: course.id, title: redactedText(course.title),
+          activities: module.activities.map(({ id, ...activity }) => ({ ...activity, title: redactedText(activity.title), section: redactedText(activity.section), activityId: id, fileId: activity.downloadable ? id : null, folderId: activity.type === 'folder' ? id : null }))
         })
       }
       const folderId = input.folderId
@@ -712,7 +728,7 @@ export class CampusQueries {
         if (!report?.data || !this.usable(report.fetchedAt)) return state.phase === 'connected'
           ? this.unavailable(source, state.phase, report?.issue || issue || '课程成绩暂不可读。')
           : this.loginNeeded(source, state.phase, '请在桌面应用连接 Learning Mall Core。')
-        return this.result(source, state.phase, report.fetchedAt, report.issue || issue, { courseId: course.id, title: course.title, ...report.data })
+        return this.result(source, state.phase, report.fetchedAt, report.issue || issue, { courseId: course.id, title: redactedText(course.title), rows: report.data.rows.map(lmcGradeRow), columns: report.data.columns.map(column => ({...column, label: gradeHeading(column)})) })
       }
       if (!activityId.startsWith('activity:' + course.id + ':')) {
         return this.unavailable(source, state.phase, '活动不属于该课程。', 'activity_not_found')
@@ -741,10 +757,10 @@ export class CampusQueries {
       const grade = hasSubmissionPage ? details?.grade ?? null : grades.find(row => row.values.grade != null)?.values.grade ?? null
       const gradeSource = grade === null ? null : !hasSubmissionPage ? 'course_grades' : activity.type === 'quiz' ? 'activity_page' : 'submission_page'
       return this.result(source, state.phase, stamp, evidence?.issue || issue, {
-        courseId: course.id, activityId, title: activity.title, type: activity.type,
-        submissionStatus: details?.submissionStatus ?? null, gradingStatus: details?.gradingStatus ?? null,
-        grade, gradeSource, attempts: details?.attempts ?? [], assessmentGrades: details?.assessmentGrades ?? [],
-        grades, gradeReportFetchedAt: hasSubmissionPage ? null : stamp
+        courseId: course.id, activityId, title: redactedText(activity.title), type: activity.type,
+        submissionStatus: academicLabel(details?.submissionStatus) ?? null, gradingStatus: academicLabel(details?.gradingStatus) ?? null,
+        grade, gradeSource, attempts: details?.attempts.map(row => ({ ...row, status: academicLabel(row.status) })) ?? [], assessmentGrades: details?.assessmentGrades ?? [],
+        grades: grades.map(lmcGradeRow), gradeReportFetchedAt: hasSubmissionPage ? null : stamp
       })
     })
   }
@@ -764,7 +780,7 @@ export class CampusQueries {
         const file = await service.uploadAssignment(activityId, filePath, submit)
         const issue = submit && file.submitted !== true ? file.nextAction : null
         return this.result(source, service.getState().phase, new Date(this.now()).toISOString(), issue, {
-          courseId, activityId, ...file, uploaded: true
+          courseId, activityId, ...file, nextAction: msg(file.nextAction), uploaded: true
         })
       } catch (error) {
         if (error instanceof UploadFileError) return this.unavailable(source, service.getState().phase, error.message, error.code)

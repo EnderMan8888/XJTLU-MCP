@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n/index.ts'
 import { app, BrowserWindow, session, shell, type DownloadItem, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
@@ -5,7 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { canRetrySchoolLogin } from '../shared/ams'
 import { z } from 'zod'
 import type { AccountConsumer, AccountService } from '../services/account-service'
-import type { CredentialStatus } from '../shared/credentials'
+import { newSchoolAccount, type CredentialStatus } from '../shared/credentials'
+import { SessionCleanup } from '../services/session-cleanup'
 import { initialLmcState, LmcAssignmentDeclarationError, LMC_ORIGIN, LMC_SUBMISSION_TYPES, type LmcAssignmentDates, type LmcAssignmentUpload, type LmcDownload, type LmcFile, type LmcModule, type LmcNotification, type LmcNotificationAttachment, type LmcNotificationRange, type LmcReadSnapshot, type LmcSource, type LmcState } from '../shared/lmc'
 import { cleanLmcAssignmentDates, lmcAcademicUrl, lmcAjaxScript, lmcAssignmentCardsScript, lmcAssignmentPageInspection, lmcCourseInspection, lmcDownloadAllowed, lmcFileInspection, lmcFileUrl, lmcForumAttachmentsScript, lmcForumTarget, lmcId, lmcSchoolUrl, lmcText, parseLmcCourses, parseLmcForumAttachments, parseLmcNotifications, safeLmcFilename, type LmcFilesDocument, type LmcPageDocument } from '../providers/lmc'
 import { lmcActivityResultScript, lmcAssessmentResult, lmcCourseGradesScript, lmcGradeReport } from '../providers/lmc-grades'
@@ -23,6 +25,10 @@ class LmcCancelledDownload extends Error {}
 
 export class LmcService implements AccountConsumer {
   private school = session.fromPartition('persist:xjtlu-core')
+  private readonly cleanup = new SessionCleanup(async () => {
+    await this.school.clearStorageData()
+    await this.school.clearCache()
+  })
   private win: BrowserWindow | null = null
   private state = initialLmcState()
   private generation = 0
@@ -95,6 +101,7 @@ export class LmcService implements AccountConsumer {
     return task
   }
   async connect(userInitiated = false): Promise<void> {
+    if (this.cleanup.required) await this.cleanup.clear()
     if (userInitiated && canRetrySchoolLogin(this.state.phase)) { this.startLogin(false); return }
     if (this.state.phase === 'manual-login-required') return
     if (this.state.phase === 'verification-required' && this.win && !this.win.isDestroyed()) { await this.showLogin(); return }
@@ -113,7 +120,7 @@ export class LmcService implements AccountConsumer {
     previous?.destroy()
     this.submitted = false; this.ssoClicked = false; this.manual = manual
     const g = this.generation
-    const win = new BrowserWindow({ title: 'Learning Mall Core · 学校原页', width: 1180, height: 840, show: manual, autoHideMenuBar: true, webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } })
+    const win = new BrowserWindow({ title: t('Learning Mall Core · 学校原页'), width: 1180, height: 840, show: manual, autoHideMenuBar: true, webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } })
     this.win = win
     win.webContents.setWindowOpenHandler(({ url }) => { if (lmcSchoolUrl(url)) void win.loadURL(url).catch(() => {}); return { action: 'deny' } })
     win.webContents.on('will-navigate', (event, url) => { if (!lmcSchoolUrl(url)) event.preventDefault() })
@@ -504,7 +511,7 @@ export class LmcService implements AccountConsumer {
     const name = destination ? basename(destination.target) : safeLmcFilename(item.getFilename())
     try {
       if (destination) item.setSavePath(destination.stagingPath)
-      else item.setSaveDialogOptions({ title: '保存 Learning Mall 资料', defaultPath: join(app.getPath('downloads'), name), properties: ['showOverwriteConfirmation', 'createDirectory'] })
+      else item.setSaveDialogOptions({ title: t('保存 Learning Mall 资料'), defaultPath: join(app.getPath('downloads'), name), properties: ['showOverwriteConfirmation', 'createDirectory'] })
     } catch {
       event.preventDefault()
       this.cancelTicket('未能设置文件保存位置。')
@@ -563,7 +570,7 @@ export class LmcService implements AccountConsumer {
       if (!valid()) throw new Error('LMC 会话已更改，请重新选择作业。')
       window = this.assignmentWindows.get(id)
       if (!window || window.isDestroyed()) {
-        const editor = new BrowserWindow({ title: 'Learning Mall Core · 作业编辑', width: 1180, height: 840, show: false,
+        const editor = new BrowserWindow({ title: t('Learning Mall Core · 作业编辑'), width: 1180, height: 840, show: false,
           autoHideMenuBar: true, webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } })
         this.assignmentWindows.set(id, editor)
         editor.once('closed', () => { if (this.assignmentWindows.get(id) === editor) this.assignmentWindows.delete(id) })
@@ -671,6 +678,7 @@ export class LmcService implements AccountConsumer {
   }
 
   async showLogin(): Promise<void> {
+    if (this.cleanup.required) await this.cleanup.clear()
     if (canRetrySchoolLogin(this.state.phase)) {
       const win = this.win
       if (!win || win.isDestroyed() || (!this.watch && (win.webContents.isLoadingMainFrame() || !isAuthenticationOrigin(win.webContents.getURL())))) {
@@ -735,7 +743,7 @@ export class LmcService implements AccountConsumer {
   }
   private openSourceWindow(): BrowserWindow {
     const viewer = new BrowserWindow({
-      title: 'Learning Mall Core · 学校原页', width: 1180, height: 840, show: true,
+      title: t('Learning Mall Core · 学校原页'), width: 1180, height: 840, show: true,
       autoHideMenuBar: true,
       webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
     })
@@ -759,7 +767,10 @@ export class LmcService implements AccountConsumer {
     await this.automatic?.catch(() => {})
   }
   accountChanged(previous: CredentialStatus, current: CredentialStatus): void {
-    if (previous.username && current.username && previous.username !== current.username) void this.disconnect().catch(() => this.fail('请重新连接 LMC。'))
+    if (newSchoolAccount(previous, current)) {
+      const resume = this.state.phase === 'credentials-required'
+      void this.disconnect().then(() => resume ? this.connect() : undefined).catch(() => this.fail('请重新连接 LMC。'))
+    }
     else if (current.saved && this.state.phase === 'credentials-required') void this.connect().catch(() => this.fail('请重新连接 LMC。'))
   }
   private reset(): void {
@@ -769,8 +780,8 @@ export class LmcService implements AccountConsumer {
     for (const item of this.items.values()) item.cancel()
     this.items.clear(); this.saved.clear(); this.routes.clear(); this.notificationRoutes.clear(); this.notificationOffset = 0; this.notificationReads.clear(); this.startingDownload = null; this.pending.clear(); this.tail = Promise.resolve()
     const win = this.win; this.win = null; win?.destroy()
-    this.state = { ...initialLmcState(), submitEnabled: this.state.submitEnabled }
+    this.state = initialLmcState()
   }
-  async disconnect(): Promise<void> { this.reset(); this.update({ message: 'LMC 已断开，首页公共学校账号保留。' }); await this.school.clearStorageData(); await this.school.clearCache() }
+  async disconnect(): Promise<void> { this.reset(); this.update({ message: 'LMC 已断开，首页公共学校账号保留。' }); await this.cleanup.clear() }
   dispose(): void { this.disposed = true; this.reset(); this.school.removeListener('will-download', this.onDownload) }
 }

@@ -1,9 +1,30 @@
-import type {TimetableDay} from './ams'
-import type {ModuleAttendanceRecord,ModuleAttendanceStatus} from './modules'
+import type {AmsState,TimetableDay} from './ams'
+import type {ModuleAttendanceRecord,ModuleAttendanceSnapshot,ModuleAttendanceStatus} from './modules'
+import type {EbridgeTerm} from './ebridge'
+import type {DayTimetable} from './ebridge-timetable'
 import {beijingDate} from './academic-calendar.ts'
 
 export const moduleAttendanceLabels:Record<ModuleAttendanceStatus|'unmatched'|'unavailable',string>={present:'已签到',absent:'缺勤','authorized-absence':'获批请假',excluded:'不计入考勤',unmarked:'待确认',unknown:'状态未知',unmatched:'未匹配到记录',unavailable:'等待读取 Module'}
 export interface AttendanceSession {moduleCode:string;date:string;time:string;teachingGroup:string}
+
+// Both views load AMS Module Detail independently. Pick one complete snapshot
+// for this timetable so that a later sign-in is visible from every view.
+export function attendanceForDay(
+  state: AmsState, day: DayTimetable, term: EbridgeTerm | null
+): ModuleAttendanceSnapshot | null {
+  if (!term || !day.known || !day.rows.length) return null
+  const matches = [state.moduleAttendance, state.scheduleAttendance[day.date]].filter(
+    (record): record is ModuleAttendanceSnapshot => !!record && record.date === day.date &&
+      record.term.academicYear === term.year && record.term.semester === `SEM${term.semester}` &&
+      day.rows.every(row => record.moduleCodes.includes(row.code))
+  )
+  const time = (record: ModuleAttendanceSnapshot): number => Date.parse(record.fetchedAt ?? '') || 0
+  const latest = matches.sort((a, b) => time(b) - time(a))[0]
+  if (!latest) return null
+  if (!latest.loading && matches.some(record => record.loading)) return { ...latest, loading: true }
+  return latest
+}
+
 export function timeRange(text:string):{start:number;end:number}|null {
   const match=text.trim().match(/^(\d{1,2}):(\d{2})(?::00)?\s*[-–—~～]\s*(\d{1,2}):(\d{2})(?::00)?$/)
   if(!match)return null
@@ -36,7 +57,7 @@ export function timetableDayDate(day:TimetableDay|undefined,fetchedAt:string|nul
   if(fullDates.length===1)return fullDates[0]
   if(fullDates.length>1)return null
   if(/^20\d{2}-\d{2}-\d{2}$/.test(day.date))return day.date
-  if(!/^\d{2}-\d{2}$/.test(day.date)||!fetchedAt)return null
+  if(!/^\d{2}-\d{2}$/.test(day.date)||!fetchedAt||!Number.isFinite(Date.parse(fetchedAt)))return null
   const anchor=Date.parse(`${beijingDate(Date.parse(fetchedAt))}T00:00:00Z`)
   const year=new Date(anchor).getUTCFullYear()
   // AMS labels recent days without a year; use the closest year to the read

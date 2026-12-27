@@ -132,6 +132,7 @@ export class MailArchive {
   get(owner: string, revision: number, id: string): Promise<MailMessage | undefined> {
     return this.serial(async () => {
       if (this.enabled && this.revision === revision) return (await this.read(owner)).details.find(item => item.id === id)
+      return undefined
     })
   }
 

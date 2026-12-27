@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { inspectWorkbuddyInstall, saveWorkbuddyInstall } from '../src/main/workbuddy.ts'
+import { inspectWorkbuddyAgent, inspectWorkbuddyInstall, saveWorkbuddyInstall, uninstallWorkbuddy } from '../src/main/workbuddy.ts'
 
 // WorkBuddy 的一键写入：只动 mcpServers.xjtlu，保留同文件其他连接器，坏文件不覆盖。
 it('WorkBuddy install writes mcpServers.xjtlu, keeps other connectors, and reports pairing and trust', async t => {
@@ -28,6 +28,16 @@ it('WorkBuddy install writes mcpServers.xjtlu, keeps other connectors, and repor
   assert.equal(written.mcpServers.xjtlu.url, 'http://127.0.0.1:39527/mcp')
   assert.equal(written.mcpServers.xjtlu.headers.Authorization, `Bearer ${token}`)
 
+  written.mcpServers.xjtlu.enabled = false
+  written.mcpServers.xjtlu.headers = { AUTHORIZATION: `Bearer ${token}` }
+  await writeFile(configPath, JSON.stringify(written))
+  const disabled = await inspectWorkbuddyAgent(token)
+  assert.equal(disabled.installation, 'disabled')
+  assert.equal(disabled.pairing, 'paired')
+  written.mcpServers.xjtlu.headers.authorization = 'Bearer invalid'
+  await writeFile(configPath, JSON.stringify(written))
+  assert.equal((await inspectWorkbuddyAgent(token)).pairing, 'unpaired')
+
   // 已有其他连接器时要保留，且不再改写成别人的条目。
   await writeFile(configPath, JSON.stringify({ mcpServers: { qq: { type: 'sse', url: 'https://example.invalid/sse' } }, extra: { keep: true } }), 'utf8')
   assert.equal((await saveWorkbuddyInstall(token)).config, 'written')
@@ -46,6 +56,20 @@ it('WorkBuddy install writes mcpServers.xjtlu, keeps other connectors, and repor
   const approval = `${createHash('sha256').update('http://127.0.0.1:39527').digest('hex')}::xjtlu`
   await writeFile(join(root, 'mcp-approvals.json'), JSON.stringify({ [approval]: Date.now() }), 'utf8')
   assert.equal((await inspectWorkbuddyInstall(token)).trust, 'approved')
+  const backup = await readFile(configPath + '.bak-before-xjtlu', 'utf8')
+  for (const entry of [null, 'invalid', { url: 'https://example.invalid/mcp' }, { command: 'other', url: written.mcpServers.xjtlu.url }]) {
+    const foreign = JSON.stringify({ mcpServers: { xjtlu: entry } })
+    await writeFile(configPath, foreign)
+    assert.equal((await inspectWorkbuddyAgent(token)).conflict, true)
+    assert.equal((await inspectWorkbuddyInstall(token)).config, 'invalid')
+    await assert.rejects(saveWorkbuddyInstall(token), /同名/)
+    assert.equal(await uninstallWorkbuddy(), false)
+    assert.equal(await readFile(configPath, 'utf8'), foreign)
+    assert.equal((await inspectWorkbuddyInstall(token)).trust, 'approved')
+  }
+  await writeFile(configPath, '{"other":true}')
+  await saveWorkbuddyInstall(token)
+  assert.equal(await readFile(configPath + '.bak-before-xjtlu', 'utf8'), backup)
   await writeFile(join(root, 'mcp-approvals.json'), JSON.stringify({ 'other::svc': 1 }), 'utf8')
   assert.equal((await inspectWorkbuddyInstall(token)).trust, 'pending')
 

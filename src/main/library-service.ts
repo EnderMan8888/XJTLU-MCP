@@ -2,7 +2,7 @@ import {session} from 'electron'
 import {randomUUID} from 'node:crypto'
 import {z} from 'zod'
 import type {AccountConsumer,AccountService} from '../services/account-service'
-import type {CredentialStatus} from '../shared/credentials'
+import {newSchoolAccount,type CredentialStatus} from '../shared/credentials'
 import {initialLibraryState,LIBRARY_API,libraryBookingSuspensionMessage,libraryReservationActionLabels,type BookingDraft,type LibraryBookingResult,type LibraryBookingSuspension,type LibraryFloor,type LibraryReservation,type LibraryState,type SeatSearch,type SeatSelection} from '../shared/library'
 import {beijingToday,envelopeData,encryptedSeatPayload,LibraryError,libraryRequest,libraryReservationOperation,parseLibraryBookingSuspension,parseLibraryFloors,parseLibraryReservations,parseLibrarySeats,reservationQuery,resolveSeatTime,seatSearchSchema,seatSelectionSchema,validateSeatTime,type LibraryReservationTarget,type RawLibrarySeat} from '../providers/library'
 import {LibraryLogin,type LibraryAuth} from './library-login'
@@ -240,7 +240,11 @@ export class LibraryService implements AccountConsumer {
   }
   async cancelAccountAutomation():Promise<void>{this.generation++;this.suspensionCheck=null;this.agentBookings.reset();this.draft=null;await this.login.cancel();await Promise.allSettled([this.submission,this.reservationOperation])}
   accountChanged(previous:CredentialStatus,current:CredentialStatus):void{
-    if(previous.username&&current.username&&previous.username!==current.username){this.update({search:null,seats:[],seatsAt:null,seatIssue:null,bookingSuspension:null});void this.login.reset().catch(()=>this.update({booking:{phase:'error',message:'请重新连接学校账号。'}}))}
+    if(newSchoolAccount(previous,current)){
+      const resume=this.state.booking.phase==='credentials-required'
+      this.update({search:null,seats:[],seatsAt:null,seatIssue:null,bookingSuspension:null})
+      void this.login.reset().then(()=>resume?this.connect():undefined).catch(()=>this.update({booking:{phase:'error',message:'请重新连接学校账号。'}}))
+    }
     else if(current.saved&&this.state.booking.phase==='credentials-required')void this.connect().catch(()=>{})
   }
   dispose():void{this.disposed=true;this.generation++;this.agentBookings.reset();this.draft=null;this.login.dispose()}

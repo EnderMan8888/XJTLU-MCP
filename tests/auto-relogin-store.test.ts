@@ -17,8 +17,10 @@ it('automatic re-login settings default off, save independently, and survive res
   await store.load()
   assert.deepEqual(store.get(), defaultAutoRelogin)
   assert.equal(store.getConnectAllOnStartup(), false)
+  assert.equal(store.getLanguage(), 'zh-CN')
   await Promise.all([
     store.set('lmc', true),
+    store.setLanguage('en'),
     store.set('library', true),
     store.setConnectAllOnStartup(true),
     store.set('lmc', false),
@@ -29,9 +31,19 @@ it('automatic re-login settings default off, save independently, and survive res
   await restored.load()
   assert.deepEqual(restored.get(), { ...defaultAutoRelogin, library: true, mail: true })
   assert.equal(restored.getConnectAllOnStartup(), true)
+  assert.equal(restored.getLanguage(), 'en')
 
-  await writeFile(file, '{"lmc":true,"library":"true","connectAllOnStartup":"true"}')
+  await writeFile(file, '{"lmc":true,"library":"true","connectAllOnStartup":"true","language":"invalid"}')
   await restored.load()
   assert.deepEqual(restored.get(), { ...defaultAutoRelogin, lmc: true })
   assert.equal(restored.getConnectAllOnStartup(), false)
+  assert.equal(restored.getLanguage(), 'zh-CN')
+
+  await restored.setConnectAllOnStartup(true)
+  await restored.setLanguage('en')
+  await writeFile(file, '{broken')
+  await restored.load()
+  assert.deepEqual(restored.get(), defaultAutoRelogin)
+  assert.equal(restored.getConnectAllOnStartup(), false)
+  assert.equal(restored.getLanguage(), 'zh-CN')
 })

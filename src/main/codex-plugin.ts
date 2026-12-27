@@ -5,6 +5,8 @@ import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import type { AgentInstallStatus } from '../shared/mcp.ts'
+import { english } from '../shared/i18n/index.ts'
+import { compareAgentVersion } from '../shared/agent-version.ts'
 import { inspectAgentKey, saveAgentKey } from './windows-agent-key.ts'
 
 const run = promisify(execFile)
@@ -39,6 +41,9 @@ async function findCodex(): Promise<string> {
 }
 
 export async function codexPluginLink(catalog: string, appPath: string): Promise<string> {
+  // The bundled marketplace is read-only. Stage the English version in the
+  // application's own catalogue, including when previewing before installation.
+  if (english() || await availableCatalog(catalog, appPath) === catalog) await stageCodexMarketplace(catalog, appPath)
   const marketplace = join(await availableCatalog(catalog, appPath), marketplaceFile)
   await access(marketplace)
   const link = new URL(`codex://plugins/${pluginName}`)
@@ -50,12 +55,36 @@ async function availableCatalog(catalog: string, appPath: string): Promise<strin
   return await access(join(catalog, marketplaceFile)).then(() => catalog, () => join(appPath, 'codex-plugin'))
 }
 
-async function stageCodexMarketplace(catalog: string, appPath: string, version: string): Promise<void> {
+function localizedManifest(source: string, version?: string): string {
+  const manifest = JSON.parse(source)
+  if (english()) {
+    manifest.description = 'Use XJTLU-MCP on this PC to check your timetable, exams, grades and attendance, manage library bookings, access Learning Mall and work with university email.'
+    manifest.interface.shortDescription = 'Check your schedule and use XJTLU services from Codex'
+    manifest.interface.defaultPrompt = ['Check my XJTLU-MCP connections and show me today’s classes and exams.']
+  }
+  return JSON.stringify({ ...manifest, version: version ?? manifest.version }, null, 2) + '\n'
+}
+
+export async function refreshCodexLanguage(catalog: string, appPath: string): Promise<void> {
+  // Only update the display manifest in a previously staged catalogue.
+  // Never rewrite a client's installed plugin, settings or access key.
+  const file = join(catalog, manifestFile)
+  const current = await readFile(file, 'utf8').catch(() => null)
+  if (!current) return
+  const bundled = await readFile(join(appPath, 'codex-plugin', manifestFile), 'utf8')
+  const manifest = JSON.parse(current)
+  if (manifest.name !== pluginName) return
+  const translated = JSON.parse(localizedManifest(bundled))
+  manifest.description = translated.description
+  manifest.interface = { ...manifest.interface, shortDescription: translated.interface.shortDescription, defaultPrompt: translated.interface.defaultPrompt }
+  await writeFile(file, JSON.stringify(manifest, null, 2) + '\n')
+}
+
+async function stageCodexMarketplace(catalog: string, appPath: string, version?: string): Promise<void> {
   const source = join(appPath, 'codex-plugin')
   const files = [manifestFile, `plugins/${pluginName}/${mcpFile}`, marketplaceFile]
   const contents = await Promise.all(files.map(file => readFile(join(source, file), 'utf8')))
-  const manifest = JSON.parse(contents[0])
-  contents[0] = `${JSON.stringify({ ...manifest, version }, null, 2)}\n`
+  contents[0] = localizedManifest(contents[0], version)
   for (const [index, file] of files.entries()) {
     const destination = join(catalog, file)
     await mkdir(dirname(destination), { recursive: true })
@@ -116,7 +145,7 @@ export async function inspectCodexAgent(catalog: string, appPath: string, token:
     }
   }
   const detail = status.detail ?? (needsKeyMigration ? '插件仍引用旧的密钥变量，点击重新安装即可改用共享密钥。'
-    : plugin.version !== version ? `可更新至 v${version}，点击重新安装即可更新。`
+    : compareAgentVersion(plugin.version ?? undefined, version) === 'older' ? `可更新至 v${version}，点击重新安装即可更新。`
     : registered ? undefined : '插件目录尚未登记，重新安装即可登记。')
   return { ...status, installation: plugin.enabled ? 'installed' : 'disabled', version: plugin.version ?? undefined,
     pairing: needsKeyMigration ? 'outdated' : await inspectAgentKey(token), detail, removable: true }

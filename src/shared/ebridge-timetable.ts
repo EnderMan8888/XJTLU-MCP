@@ -11,7 +11,7 @@ export function ebridgeTimetableForDate(state:EbridgeState,date:string):DayTimet
   const stamp=Date.parse(`${date}T00:00:00Z`)
   if(!Number.isFinite(stamp)||new Date(stamp).toISOString().slice(0,10)!==date)return {date,week:null,known:false,message:'课表日期无效。',rows:[]}
   const weekday=['SUN','MON','TUE','WED','THU','FRI','SAT'][new Date(stamp).getUTCDay()]
-  const calendar=teachingDay(date,state.timetableTerm)
+  const calendar=teachingDay(date,state.timetableTerm,state.calendar)
   let unknownWeeks=false
   const rows=state.timetable.filter(session=>{
     if(session.date===date)return true

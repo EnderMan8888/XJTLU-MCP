@@ -4,6 +4,9 @@ if (-not $codex) {
     throw 'Codex CLI was not found. Open a terminal where the codex command is available.'
 }
 
+$manifest = Join-Path $PSScriptRoot 'plugins\xjtlu-campus\.codex-plugin\plugin.json'
+$version = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid XJTLU-MCP plugin version.' }
 $keyName = 'XJTLU_MCP_TOKEN'
 $secureKey = Read-Host 'In XJTLU-MCP, open Agent Connection and copy the access key. Paste it here' -AsSecureString
 $keyPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
@@ -24,7 +27,7 @@ try {
     $handler.AllowAutoRedirect = $false
     $client = [System.Net.Http.HttpClient]::new($handler)
     $body = [System.Net.Http.StringContent]::new(
-        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"xjtlu-plugin-setup","version":"1.0.0"}}}',
+        ('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"xjtlu-plugin-setup","version":"' + $version + '"}}}'),
         [Text.Encoding]::UTF8,
         'application/json'
     )
@@ -49,7 +52,7 @@ try {
     & $codex.Source plugin add 'xjtlu-campus@xjtlu-local'
     if ($LASTEXITCODE -ne 0) { throw 'Could not install the XJTLU campus plugin.' }
     [Environment]::SetEnvironmentVariable($keyName, $key, [EnvironmentVariableTarget]::User)
-    Write-Host 'Installed. Fully exit Codex and reopen it on this computer, then start a new local conversation.'
+    Write-Host "Installed XJTLU-MCP v$version. Quit Codex, reopen it and start a new local conversation."
 } finally {
     $key = $null
 }

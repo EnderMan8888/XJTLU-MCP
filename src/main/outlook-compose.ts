@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n/index.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { BrowserWindow, type Session } from 'electron'
 import type { UploadFile } from '../infrastructure/upload-file'
@@ -25,7 +26,7 @@ export async function sendWithOutlookPage(message: OutgoingMail, attachments: Up
   if (!mailOrigins.includes(origin)) throw loginNeeded()
   authorize()
 
-  const window = new BrowserWindow({ title: '西浦邮箱 · Outlook 写信', width: 1180, height: 820, show: false, autoHideMenuBar: true,
+  const window = new BrowserWindow({ title: t('西浦邮箱 · Outlook 写信'), width: 1180, height: 820, show: false, autoHideMenuBar: true,
     webPreferences: { session, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } })
   const contents = window.webContents
   let blocked = false

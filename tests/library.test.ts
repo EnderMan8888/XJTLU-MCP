@@ -1,7 +1,7 @@
 import {it} from 'node:test'
 import assert from 'node:assert/strict'
 import {runInNewContext} from 'node:vm'
-import {libraryNowWindow} from '../src/shared/library-time.ts'
+import {libraryManualWindow,libraryNowWindow} from '../src/shared/library-time.ts'
 import {libraryRequest,parseLibraryBookingSuspension,parseLibraryFloors,parseLibraryReservations,parseLibrarySeats,reservationQuery,resolveSeatTime} from '../src/providers/library.ts'
 import {libraryFloorPageScript} from '../src/providers/library-floor-page.ts'
 import {LIBRARY_ORIGIN} from '../src/shared/library.ts'
@@ -60,6 +60,8 @@ it('defaults to the current Beijing day through 22:00, and stops offering that w
   assert.ok(Date.parse(`${window.date}T${window.start}:00+08:00`)-now<=120_000)
   assert.equal(libraryNowWindow(Date.parse('2026-11-17T14:00:00Z')),null)
   assert.equal(libraryNowWindow(Date.parse('2026-11-17T15:59:40Z')),null)
+  assert.deepEqual(libraryManualWindow(now),window)
+  assert.deepEqual(libraryManualWindow(Date.parse('2026-12-31T14:00:00Z')), {date:'2027-01-01',start:'',end:'22:00'})
 })
 it('updates a now booking at confirmation, keeps manual times, and rejects cross-day reuse',()=>{
   const now=Date.parse('2026-11-17T03:35:28Z')

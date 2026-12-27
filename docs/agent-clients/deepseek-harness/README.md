@@ -1,5 +1,7 @@
 # DeepSeek Harness 接入 xjtlu 校园 MCP
 
+> 本文保留早期客户端接入和实测记录。当前版本、配置方式与工具清单见 [MCP 接入版本](../../mcp.md#接入版本)。验收时请使用本次构建的工具清单和服务版本。
+
 本目录是「多客户端接入交接」中 DeepSeek Harness 的交付。内容：实际安装结果、无密钥配置、添加/移除/重新配对步骤，以及「Agent 连接」页建议文案与可复制配置。
 
 ## 一、接入结果摘要
@@ -104,7 +106,7 @@ mcp__xjtlu__get_module_contents
 mcp__xjtlu__download_lmc_file
 ```
 
-统一验收时在**新会话**里确认这 16 项可见，并调用一次 `mcp__xjtlu__get_connection_status`。既有会话沿用启动时的插件修订，看不到刚装上的工具。
+统一验收时在**新会话**里核对工作台当前工具清单，并调用一次 `mcp__xjtlu__get_connection_status`。既有会话沿用启动时的插件修订，看不到刚装上的工具。
 
 ## 八、当前安装状态（三个状态分别记录）
 

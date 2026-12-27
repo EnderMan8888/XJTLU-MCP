@@ -47,6 +47,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          # Allow vMAJOR.MINOR notes for a zero-patch release. Windows and
+          # plugin manifests always keep the full three-part version.
+          $tag = "v$version"
+          $title = "XJTLU-MCP V$version"
+          if ($version -match '^(\d+\.\d+)\.0$') {
+            $shortTag = "v$($Matches[1])"
+            if ((Test-Path -LiteralPath "releases/$shortTag.md" -PathType Leaf) -and
+                !(Test-Path -LiteralPath "releases/$tag.md" -PathType Leaf)) {
+              $tag = $shortTag
+              $title = $tag
+            }
+          }
+          $notes = "releases/$tag.md"
+          if (!(Test-Path -LiteralPath $notes -PathType Leaf)) { throw "Missing release notes $notes" }
           $setup = "dist/XJTLU-MCP-$version-win-x64-setup.exe"
           $zip = "dist/XJTLU-MCP-$version-win-x64.zip"
           $lite = "dist/XJTLU-MCP-$version-win-x64-lite-setup.exe"
@@ -54,6 +68,6 @@ jobs:
           foreach ($asset in @($setup, $zip, $lite, $checksums)) {
             if (!(Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing release asset $asset" }
           }
-          gh release create "v$version" $setup $zip $lite $checksums --target $env:GITHUB_SHA --title "XJTLU-MCP V$version" --notes-file "releases/v$version.md"
+          gh release create $tag $setup $zip $lite $checksums --target $env:GITHUB_SHA --title $title --notes-file $notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

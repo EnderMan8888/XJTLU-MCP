@@ -6,6 +6,10 @@
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "strict": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "noEmit": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
@@ -13,5 +17,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node", "vite/client", "electron-vite/node"]
   },
-  "include": ["src", "tests", "electron.vite.config.ts"]
+  "include": ["src", "tests", "docs/agent-clients/mimo-code/verify-mcp.ts", "electron.vite.config.ts"]
 }

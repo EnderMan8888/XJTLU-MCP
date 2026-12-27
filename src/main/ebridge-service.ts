@@ -1,7 +1,9 @@
+import { t } from '../shared/i18n/index.ts'
 import { BrowserWindow, session } from 'electron'
 import { canRetrySchoolLogin, schoolLoginAction } from '../shared/ams'
 import { EBRIDGE_ENTRY, EBRIDGE_ORIGIN, initialEbridgeState, type EbridgeState, type EbridgeView, type EbridgeGradeView, type EbridgeGradeModule, type EbridgeCacheView, type EbridgeOverview } from '../shared/ebridge'
-import type { CredentialStatus } from '../shared/credentials'
+import { newSchoolAccount, type CredentialStatus } from '../shared/credentials'
+import { SessionCleanup } from '../services/session-cleanup'
 import type { AccountConsumer, AccountService } from '../services/account-service'
 import type { EbridgeCache } from '../infrastructure/ebridge-cache'
 import { buildAutomaticLoginScript, buildLoginInspectionScript, buildSwitchRememberedAccountScript, isAuthenticationOrigin, isCredentialPage, SCHOOL_VERIFICATION_MESSAGE } from '../security/login-policy'
@@ -21,6 +23,10 @@ function academicUrl(raw: string): boolean {
 
 export class EbridgeService implements AccountConsumer {
   private school = session.fromPartition('persist:xjtlu-ebridge')
+  private readonly cleanup = new SessionCleanup(async () => {
+    await this.school.clearStorageData()
+    await this.school.clearCache()
+  })
   private window: BrowserWindow | null = null
   private sourceWindows = new Set<BrowserWindow>()
   private state = initialEbridgeState()
@@ -51,6 +57,7 @@ export class EbridgeService implements AccountConsumer {
     this.school.on('will-download', event => event.preventDefault())
   }
   getState(): EbridgeState { return structuredClone(this.state) }
+  setCalendar(calendar: EbridgeState['calendar']): void { this.update({ calendar }) }
   private update(next: Partial<EbridgeState>): void { if (!this.disposed) { this.state = { ...this.state, ...next }; this.publish(this.getState()) } }
   private stop(): void { if (this.watch) clearInterval(this.watch); this.watch = null }
   private fail(message: string): void { this.stop(); this.update({ phase: 'error', message }) }
@@ -147,6 +154,7 @@ export class EbridgeService implements AccountConsumer {
 
   async connect(userInitiated = false): Promise<void> {
     if (this.disconnectTask) await this.disconnectTask
+    if (this.cleanup.required) await this.cleanup.clear()
     if (userInitiated && canRetrySchoolLogin(this.state.phase)) { this.startLogin(false); return }
     if (this.state.phase === 'manual-login-required') return
     if (this.state.phase === 'verification-required' && this.window) { await this.showLogin(); return }
@@ -184,7 +192,7 @@ export class EbridgeService implements AccountConsumer {
     this.window = null
     previous?.destroy()
     this.submitted = false; this.switchRequested = false; this.ssoClicked = false; this.manual = manual; this.explicit = manual
-    const win = new BrowserWindow({ title: '西浦官方页面 · eBridge', width: 1180, height: 820, show: manual, autoHideMenuBar: true, webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } })
+    const win = new BrowserWindow({ title: t('西浦官方页面 · eBridge'), width: 1180, height: 820, show: manual, autoHideMenuBar: true, webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } })
     this.window = win
     win.webContents.setWindowOpenHandler(({ url }) => { if (schoolUrl(url)) void win.loadURL(url).catch(() => {}); return { action: 'deny' } })
     win.webContents.on('will-navigate', (event, url) => { if (!schoolUrl(url)) event.preventDefault() })
@@ -396,7 +404,7 @@ export class EbridgeService implements AccountConsumer {
   }
 
   refresh(recover = true): Promise<void> {
-    if (this.disconnectTask) return this.disconnectTask.then(() => { if (recover) return this.refresh() })
+    if (this.disconnectTask) return this.disconnectTask.then(() => recover ? this.refresh() : undefined)
     if (this.state.phase === 'manual-login-required') return Promise.resolve()
     if (this.state.phase === 'verification-required') return this.showLogin()
     if (this.pending) return this.pending
@@ -525,6 +533,7 @@ export class EbridgeService implements AccountConsumer {
 
   async showLogin(): Promise<void> {
     if (this.disconnectTask) await this.disconnectTask
+    if (this.cleanup.required) await this.cleanup.clear()
     if (canRetrySchoolLogin(this.state.phase)) {
       const win = this.window
       if (!win || win.isDestroyed() || (!this.watch && (win.webContents.isLoadingMainFrame() || !isAuthenticationOrigin(win.webContents.getURL())))) {
@@ -551,7 +560,7 @@ export class EbridgeService implements AccountConsumer {
   private async openSourceWindow(url: string): Promise<void> {
     if (this.disposed || !schoolUrl(url)) return
     const viewer = new BrowserWindow({
-      title: '西浦官方页面 · eBridge', width: 1180, height: 820, show: true,
+      title: t('西浦官方页面 · eBridge'), width: 1180, height: 820, show: true,
       autoHideMenuBar: true,
       webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
     })
@@ -575,9 +584,10 @@ export class EbridgeService implements AccountConsumer {
   }
   accountChanged(previous: CredentialStatus, current: CredentialStatus): void {
     const changed = previous.username !== current.username
-    const haveData = this.state.coursesAt || this.state.timetableAt || this.state.examsAt || this.state.grades.componentsAt || this.state.grades.recordsAt
-    const haveSession = this.window && this.state.phase !== 'credentials-required'
-    if (changed && current.username && (previous.username || haveData || haveSession)) void this.disconnect().catch(() => this.fail('切换学校账号后，请重新连接 eBridge。'))
+    if (newSchoolAccount(previous, current)) {
+      const resume = this.state.phase === 'credentials-required'
+      void this.disconnect().then(() => resume ? this.connect() : undefined).catch(() => this.fail('切换学校账号后，请重新连接 eBridge。'))
+    }
     else if (changed && !current.username) {
       this.cacheRevision++
       const revision = this.cacheRevision
@@ -596,9 +606,10 @@ export class EbridgeService implements AccountConsumer {
     this.window = null
     win?.destroy()
     this.closeSourceWindows()
-    this.state = initialEbridgeState(); this.update({message:'eBridge 已断开；首页保存的学校账号保留。'})
+    this.state = { ...initialEbridgeState(), calendar: this.state.calendar }
+    this.update({message:'eBridge 已断开；首页保存的学校账号保留。'})
     const clearCache = this.queueCache(async () => { await this.cache?.clear() }).catch(() => this.dropRestoredCache('清除本地缓存失败，请重试。'))
-    const task = Promise.all([clearCache, this.school.clearStorageData().then(() => this.school.clearCache())])
+    const task = Promise.all([clearCache, this.cleanup.clear()])
       .then(() => {}).finally(() => { if (this.disconnectTask === task) this.disconnectTask = null })
     this.disconnectTask = task
     return task

@@ -1,5 +1,7 @@
 # Xiaomi MiMo Code 接入说明
 
+> 本文保留早期客户端接入和实测记录。当前版本、配置方式与工具清单见 [MCP 接入版本](../../mcp.md#接入版本)。验收时请使用本次构建的工具清单和服务版本。
+
 以 XJTLU-MCP V2.0 的 16 项 MCP 工具为目标，记录 MiMo Code 客户端在 Windows 上的接入方式、实测结果和「Agent 连接」页建议。验证全程使用虚构数据与随机本机端口，未连接学校、未提交预约、未下载文件。日期：2026-11-22。
 
 ## 1. 客户端核对
@@ -64,7 +66,7 @@
    或 `setx XJTLU_MCP_TOKEN <粘贴访问密钥>`。
 3. 把示例片段合并进 `%USERPROFILE%\.config\mimocode\mimocode.jsonc`（或 `mimocode.json`）的 `mcp` 对象，不要删除其它条目；也可用「复制 MiMo Code 配置」按钮取得带密钥的整段配置。
 4. 完全退出并重启 MiMo Desktop。
-5. 在**新会话**里让 Agent 调用 `xjtlu_get_connection_status`，或查看 MCP 状态确认 16 项 `xjtlu_*` 工具。
+5. 在**新会话**里让 Agent 调用 `xjtlu_get_connection_status`，或查看 MCP 状态确认全部 `xjtlu_*` 工具。
 
 **移除：**
 

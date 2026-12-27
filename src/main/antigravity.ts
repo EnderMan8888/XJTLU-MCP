@@ -1,10 +1,9 @@
-import { copyFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import type { AgentInstallStatus, CodexPairingStatus } from '../shared/mcp.ts'
+import type { AgentInstallStatus } from '../shared/mcp.ts'
 import { MCP_PORT } from '../mcp/server.ts'
-import { isCampusConnector, isRecord, readAgentConfig, writeAgentConfig } from './agent-config.ts'
+import { backupAgentConfig, connectorDisabled, headerPairing, isCampusConnector, isRecord, readAgentConfig, writeAgentConfig } from './agent-config.ts'
 
 // Antigravity (App, IDE, CLI) reads global MCP servers from ~/.gemini/config/mcp_config.json.
 // ANTIGRAVITY_CONFIG_DIR overrides the directory for isolated tests.
@@ -27,9 +26,7 @@ export function antigravityConfigEntry(token: string, url = endpoint): { url: st
 }
 
 function isAntigravityCampusConnector(value: unknown): value is Record<string, unknown> {
-  if (isCampusConnector(value)) return true
-  return isRecord(value) && (value.serverUrl === `http://127.0.0.1:${MCP_PORT}/mcp`
-    || value.serverUrl === `http://localhost:${MCP_PORT}/mcp`)
+  return isCampusConnector(value, true)
 }
 
 function parseConfig(text: string): Record<string, unknown> | null {
@@ -61,20 +58,6 @@ function entryOf(config: Record<string, unknown>): unknown {
   return isRecord(servers) ? servers[serverName] : undefined
 }
 
-function authorizationOf(entry: Record<string, unknown>): string {
-  const headers = isRecord(entry.headers) ? entry.headers : null
-  if (!headers) return ''
-  if (typeof headers.Authorization === 'string') return headers.Authorization
-  const key = Object.keys(headers).find(name => name.toLowerCase() === 'authorization')
-  return key && typeof headers[key] === 'string' ? headers[key] : ''
-}
-
-function pairingOf(entry: Record<string, unknown>, token: string): CodexPairingStatus {
-  const authorization = authorizationOf(entry)
-  if (!token) return authorization ? 'stored' : 'unpaired'
-  return authorization === `Bearer ${token}` ? 'paired' : 'outdated'
-}
-
 export async function inspectAntigravityAgent(token: string): Promise<AgentInstallStatus> {
   const path = configPath()
   const locations = [{ label: '配置文件', path }]
@@ -82,9 +65,9 @@ export async function inspectAntigravityAgent(token: string): Promise<AgentInsta
   if (result.kind === 'invalid') return { installation: 'unknown', detail: '无法读取 Antigravity 配置。', locations, removable: false }
   const entry = result.kind === 'ok' ? entryOf(result.value) : undefined
   if (isAntigravityCampusConnector(entry)) {
-    return { installation: 'installed', pairing: pairingOf(entry, token), locations, removable: true }
+    return { installation: connectorDisabled(entry) ? 'disabled' : 'installed', pairing: headerPairing(entry, token), locations, removable: true }
   }
-  if (entry !== undefined) return { installation: 'partial', detail: '已有同名连接器与校园配置冲突。', locations, removable: false }
+  if (entry !== undefined) return { installation: 'partial', conflict: true, detail: '已有同名连接器与校园配置冲突。', locations, removable: false }
   return { installation: 'not-installed', locations, removable: false }
 }
 
@@ -103,7 +86,7 @@ export async function installAntigravity(token: string, url = endpoint): Promise
   const nextEntry = antigravityConfigEntry(token, url)
   if (isDeepStrictEqual(current, nextEntry)) return
   if (result.kind === 'ok' && result.original.trim() && !(serverName in servers)) {
-    try { await copyFile(path, `${path}.bak-before-xjtlu`) } catch { /* 备份失败不阻断接入 */ }
+    await backupAgentConfig(path)
   }
   const next = { ...existing, mcpServers: { ...servers, [serverName]: nextEntry } }
   await writeAgentConfig(path, result.kind === 'ok' ? result.original : undefined, `${JSON.stringify(next, null, 2)}\n`)

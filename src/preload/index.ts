@@ -25,6 +25,8 @@ const bridge: CampusBridge = { mail: {
     return () => ipcRenderer.removeListener('mail:state', callback)
   }
 }, settings: {
+  getLanguage: () => ipcRenderer.invoke('settings:get-language'),
+  setLanguage: language => ipcRenderer.invoke('settings:set-language', language),
   getAutoRelogin: () => ipcRenderer.invoke('settings:get-auto-relogin'),
   setAutoRelogin: (service, enabled) => ipcRenderer.invoke('settings:set-auto-relogin', { service, enabled }),
   getConnectAllOnStartup: () => ipcRenderer.invoke('settings:get-connect-all-on-startup'),
@@ -97,6 +99,7 @@ const bridge: CampusBridge = { mail: {
   }
 }, ebridge: {
   getState: () => ipcRenderer.invoke('ebridge:get-state'),
+  refreshCalendar: () => ipcRenderer.invoke('ebridge:refresh-calendar'),
   connect: () => ipcRenderer.invoke('ebridge:connect'),
   refresh: () => ipcRenderer.invoke('ebridge:refresh'),
   setLocalCache: enabled => ipcRenderer.invoke('ebridge:local-cache', enabled),

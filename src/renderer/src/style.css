@@ -30,3 +30,9 @@ nav .nav-item{width:100%;margin-bottom:8px;text-align:left}.nav-secondary{backgr
 @media(max-width:950px){.lmc-notification{padding:20px}.lmc-notification-title h3{font-size:14px}.lmc-notification-meta{gap:5px 10px}}
 .lmc-downloads{margin-top:24px;padding:20px 24px}.lmc-downloads h2{font-size:14px;margin:0 0 12px}.lmc-download{display:flex;align-items:center;justify-content:space-between;gap:16px;border-top:1px solid #edf0f6;padding:14px 0}.lmc-download>div{min-width:0;flex:1}.lmc-download strong{font-size:12px;overflow-wrap:anywhere}.lmc-download small{display:block;font-size:10px;color:#8c99ad;margin-top:8px}.lmc-download progress{display:block;width:100%;max-width:350px;height:5px;margin-top:10px;accent-color:#5d9c8d}.lmc-download button{font-size:11px;flex-shrink:0}@media(max-width:1150px){.lmc-layout{grid-template-columns:230px minmax(0,1fr)}.lmc-panel-heading{align-items:flex-start;flex-direction:column}.lmc-activity{flex-wrap:wrap}.lmc-activity .actions{margin-left:auto}.lmc-course-list{max-height:550px}}@media(max-width:950px){.lmc-layout{grid-template-columns:1fr}.lmc-course-list{max-height:240px}.lmc-activity-name{min-width:180px}}
 .mcp-tools code.mcp-location{min-width:0;overflow-wrap:anywhere}
+.integration-title{flex-wrap:wrap;gap:8px 16px}
+.integration-title h2{margin:0}
+.integration-version{display:inline-flex;align-items:baseline;gap:6px;padding:5px 10px;border-radius:8px;background:#eef3fc;color:#415f9a;font-size:12px;font-variant-numeric:tabular-nums}
+.mcp-tools .version-match{color:#16745d}
+.mcp-tools .version-warning{color:#96500b}
+.mcp-tools>div>*{overflow-wrap:anywhere}

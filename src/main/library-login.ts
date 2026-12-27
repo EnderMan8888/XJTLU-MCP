@@ -1,4 +1,6 @@
+import { msg, t } from '../shared/i18n/index.ts'
 import {BrowserWindow,dialog,session,shell} from 'electron'
+import { SessionCleanup } from '../services/session-cleanup'
 import {setTimeout as delay} from 'node:timers/promises'
 import {LIBRARY_HOME,LIBRARY_ORIGIN,type LibraryFloor} from '../shared/library'
 import {canRetrySchoolLogin,schoolLoginAction,type ConnectionPhase} from '../shared/ams'
@@ -12,6 +14,7 @@ import {libraryFloorPageScript} from '../providers/library-floor-page'
 export interface LibraryAuth {token:string;accNo:number}
 export class LibraryLogin {
   readonly school=session.fromPartition('persist:xjtlu-library')
+  private readonly cleanup=new SessionCleanup(()=>this.school.clearStorageData())
   private win:BrowserWindow|null=null
   private generation=0
   private credentialsGeneration=0
@@ -33,6 +36,7 @@ export class LibraryLogin {
   private valid(g:number,win:BrowserWindow):boolean{return g===this.generation&&this.win===win&&!win.isDestroyed()}
   read():LibraryAuth|null{return this.auth?{...this.auth}:null}
   async connect(userInitiated=false):Promise<void>{
+    if(this.cleanup.required)await this.cleanup.clear()
     if(userInitiated&&canRetrySchoolLogin(this.phase)){this.startLogin('background');return}
     if(this.phase==='manual-login-required')return
     if(this.timer){if(this.phase==='verification-required')this.show();return}
@@ -48,7 +52,7 @@ export class LibraryLogin {
     this.generation++;const g=this.generation;this.credentialsGeneration++;this.auth=null;this.submitted=false;this.deadline=Date.now()+75_000
     this.manual=mode==='manual'
     previous?.destroy()
-    const win=new BrowserWindow({title:'西浦图书馆 · 官方认证',width:1180,height:820,show:mode!=='background',autoHideMenuBar:true,webPreferences:{session:this.school,nodeIntegration:false,contextIsolation:true,sandbox:true,backgroundThrottling:false}})
+    const win=new BrowserWindow({title:t('西浦图书馆 · 官方认证'),width:1180,height:820,show:mode!=='background',autoHideMenuBar:true,webPreferences:{session:this.school,nodeIntegration:false,contextIsolation:true,sandbox:true,backgroundThrottling:false}})
     this.win=win
     const guardNavigation=(event:{url:string;isMainFrame:boolean;preventDefault():void}):void=>{
       if(isLibraryLoginNavigation(event.url))return
@@ -103,9 +107,9 @@ export class LibraryLogin {
     if(!this.valid(g,win))return
     try{
       const {response}=await dialog.showMessageBox(win,{
-        type:'warning',title:'图书馆登录未完成',message,
-        detail:'重试会重新打开学校登录。在浏览器打开可以单独使用图书馆预约网页。',
-        buttons:['重试','在浏览器打开','关闭'],defaultId:0,cancelId:2,noLink:true
+        type:'warning',title:t('图书馆登录未完成'),message: msg(message),
+        detail:t('重试会重新打开学校登录。在浏览器打开可以单独使用图书馆预约网页。'),
+        buttons: [t('重试'), t('在浏览器打开'), t('关闭')],defaultId:0,cancelId:2,noLink:true
       })
       if(!this.valid(g,win))return
       if(response===0)this.startLogin('manual')
@@ -163,6 +167,7 @@ export class LibraryLogin {
   }
   show():void{showSchoolLoginWindow(this.win)}
   async showLogin():Promise<void>{
+    if(this.cleanup.required)await this.cleanup.clear()
     if(canRetrySchoolLogin(this.phase)){
       const win=this.win
       if(!win||win.isDestroyed()||(!this.timer&&(win.webContents.isLoadingMainFrame()||!isAuthenticationOrigin(win.webContents.getURL())))){
@@ -176,6 +181,7 @@ export class LibraryLogin {
     this.show()
   }
   async openSource():Promise<void>{
+    if(this.cleanup.required)await this.cleanup.clear()
     if(schoolLoginAction(this.phase))return this.showLogin()
     if(this.win&&!this.win.isDestroyed()){this.show();return}
     this.startLogin('visible')
@@ -210,6 +216,10 @@ export class LibraryLogin {
   }
   invalidate(token:string):void{if(this.auth?.token===token){this.auth=null;this.status('expired','学校登录已过期，请重新连接图书馆账号。')}}
   async cancel():Promise<void>{this.credentialsGeneration++;const c=this.win?.webContents;if(c&&!c.isDestroyed()&&isAuthenticationOrigin(c.getURL()))await c.executeJavaScriptInIsolatedWorld(1001,[{code:'globalThis.__xjtluLoginAttempt=null'}]).catch(()=>{});await this.automatic?.catch(()=>{})}
-  async reset():Promise<void>{this.generation++;this.credentialsGeneration++;this.stop();this.auth=null;this.win?.destroy();this.win=null;await this.school.clearStorageData();this.status('idle','账号已切换，请重新连接图书馆。')}
+  async reset():Promise<void>{
+    this.generation++;this.credentialsGeneration++;this.stop();this.auth=null;this.win?.destroy();this.win=null
+    this.status('idle','账号已切换，请重新连接图书馆。')
+    await this.cleanup.clear()
+  }
   dispose():void{this.generation++;this.credentialsGeneration++;this.stop();this.auth=null;this.win?.destroy();this.win=null}
 }

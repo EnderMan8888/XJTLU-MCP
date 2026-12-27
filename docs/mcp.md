@@ -1,17 +1,17 @@
 # Agent 的 MCP 连接
 
-MCP 服务随 XJTLU-MCP V2.0 提供。程序运行时，本机 Agent 可以从桌面应用查询和使用校园工具。
+XJTLU-MCP 运行时会在本机提供校园工具。服务、工具说明和操作提示跟随工作台语言。切换语言后，如果客户端仍显示旧说明，请重新连接或新建会话。
 
 ## 开始使用
 
-打开 XJTLU-MCP 的「Agent 连接」，点「在 ChatGPT 中安装」，再到 ChatGPT 桌面端的插件页确认安装。配对会自动完成。详见 [XJTLU 校园助手插件](../codex-plugin/README.md)。以下步骤适用于手动连接 Codex 或其他支持 Streamable HTTP 的本机 Agent。
+打开 XJTLU-MCP 的「Agent 连接」，在对应客户端卡片中点击「安装」，按提示重开客户端。ChatGPT 桌面端请使用 [ChatGPT / Codex 插件](../codex-plugin/README.md)。豆包需在本地电脑模式下手动配置。以下步骤适用于手动连接支持 Streamable HTTP 的本机 Agent。
 
-1. 打开 XJTLU-MCP V2.0，在应用中连接所需的学校服务。
+1. 打开 XJTLU-MCP，在应用中连接所需的学校服务。
 2. 进入侧栏「Agent 连接」。服务就绪后，地址为 `http://127.0.0.1:39527/mcp`。
 3. 点击「复制 Codex 配置」或「复制通用配置」，添加到支持 Streamable HTTP 和自定义 Authorization 请求头的本机客户端。学校密码、Cookie 和学校 Token 不用于 MCP 认证。
 4. 保持桌面应用运行，由 Agent 先调用 `get_connection_status`，再查询所需数据。
 
-复制的配置包含单独的 MCP 访问密钥，不要提交到 Git、发到聊天中或与他人共享。界面只显示服务地址，密钥由主进程写入剪贴板，不通过查询 IPC 返回页面。若客户端分别填写地址和 Bearer token，可使用「复制访问密钥」。
+手动复制的 DeepSeek Harness 和 Kimi Code 配置引用 `XJTLU_MCP_TOKEN`，还需分别在客户端凭据或 Windows 用户环境变量中保存密钥。其他复制出的配置可能直接包含 MCP 访问密钥，请勿提交到 Git、发到聊天中或与他人共享。若客户端分别填写地址和 Bearer token，可使用「复制访问密钥」。密钥由主进程写入剪贴板。
 
 Codex 使用的配置结构如下；示例密钥是占位符，实际配置由应用复制：
 
@@ -29,9 +29,27 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 
 最小化窗口后，MCP 继续在本机运行。Windows 上点窗口右上角 × 会收起到系统托盘，点击托盘中的 XJTLU-MCP 图标可重新打开窗口。要完全退出，右键托盘图标选择「退出 XJTLU-MCP」，此时 MCP 会停止。
 
-「关闭本次连接」仅停止当前运行中的 MCP。下次启动默认重新开启。「重置访问密钥」会断开现有连接并重新开启服务，旧配置立即失效，需要重新复制。
+「关闭本次连接」仅停止当前运行中的 MCP。下次启动默认重新开启。「重置访问密钥」会断开现有连接并重新开启服务。重置成功后，请在对应卡片重新安装以配对，或更新手动配置中的密钥。
 
-如果端口 39527 被其他程序占用，Agent 连接页会显示错误；应用中的学校功能仍可使用。本版不自动安装 Electron，不自动改写客户端配置，不提供公网连接或 stdio 桥接。
+如果端口 39527 被占用，「Agent 连接」页会显示错误，工作台中的学校功能仍可使用。服务只监听本机。
+
+## 接入版本
+
+七张卡片的标题显示当前工作台提供的 XJTLU 接入版本。客户端应用自身的版本和 MCP 握手中的 `protocolVersion` 分别由客户端和协议决定。
+
+| 客户端 | 接入标识 | 类型 | 如何查看和更新 |
+| --- | --- | --- | --- |
+| ChatGPT / Codex | `codex` | `plugin` | 卡片对比随附插件与 Codex 报告的已安装版本，点「重新安装」更新 |
+| DeepSeek Harness | `deepseek` | `plugin` | 从本机插件清单读取版本，更新前先从托盘退出客户端 |
+| 腾讯 WorkBuddy | `workbuddy` | `mcp` | 直连工作台，服务随工作台更新，首次连接需在客户端确认信任 |
+| 豆包 | `doubao` | `manual` | 手动添加 HTTP 连接器，服务随工作台更新，安装状态在豆包内查看 |
+| Xiaomi MiMo Code | `mimo` | `registry` | 卡片对比工作台版本和本机 MiMo 插件登记版本，点「重新安装」更新登记 |
+| Kimi Code | `kimi` | `mcp` | 直连工作台，服务随工作台更新 |
+| Antigravity | `antigravity` | `mcp` | App、IDE 与 CLI 共用直连配置，服务随工作台更新 |
+
+工作台只在读到可比较的本机插件版本时提示更新。若本机版本较新，请先更新工作台。直连配置中无需填写版本号。对指向其他服务的同名连接器，请先核对客户端配置，避免覆盖。
+
+Agent 可调用 `get_connection_status` 查看 `data.serverVersion` 和 `data.integrations`。每个接入标识下的 `kind` 和 `version` 表示工作台支持的接入方式和版本。该结果不包含客户端安装清单、本机配置路径或密钥。检查实际安装和配对情况请查看工作台卡片。
 
 ## 工具列表
 
@@ -39,12 +57,12 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 
 | 工具 | 输入 | 返回内容 |
 | --- | --- | --- |
-| `get_connection_status` | `{}` | AMS、eBridge、图书馆、LMC 和西浦邮箱的连接状态，以及邮箱发送开关 `sendEnabled` 和作业提交开关 `submitEnabled` |
+| `get_connection_status` | `{}` | `serverVersion`、`integrations`、五项服务连接状态、`academicCalendar` 校历状态、邮箱发送开关 `sendEnabled` 和作业提交开关 `submitEnabled` |
 | `reconnect_source` | `source` 为 `ams`、`ebridge`、`library`、`lmc`、`mail` | 按用户要求启动一次自动连接，返回 `phase`、`connected` 和 `started`。连接中用 `get_connection_status` 查询进度 |
 | `refresh_source` | `source` 为 `ams`、`ebridge`、`library`、`lmc` | 刷新已连接的指定来源并返回各项更新时间。图书馆更新公开楼层数据 |
 | `get_modules` | `refresh?` | eBridge 当前学年的课程代码、名称、学期、学分和状态 |
-| `get_timetable` | `date?`、`refresh?` | 默认今天；指定日期的课程代码、名称、时间、教室、教学组、课程类型及教学周 |
-| `get_exams` | `date?`、`refresh?` | 默认全部已读取考试；考试日期、原始日期、星期、入场时间、开考时间、时长、考场、座位、区域、入口 |
+| `get_timetable` | `date?`、`refresh?` | 默认今天。返回课程代码、名称、时间、教室、教学组、课程类型、教学周、`examWeek` 和 `calendarFetchedAt` |
+| `get_exams` | `date?`、`refresh?` | 默认全部已读取考试。返回考试日期、原始日期、星期、入场时间、开考时间、时长、考场、座位、区域和入口。指定日期后另有 `examWeek` 和 `calendarFetchedAt` |
 | `get_grades` | `scope?` 为 `current`（默认）或 `all`，`refresh?` | 学校完整成绩记录和分项成绩，含总评、等级、分项权重和分数。学校未公布的分数为 null |
 | `get_attendance_summary` | `refresh?` | AMS 当前所选学期各门课及总体签到率、课时统计；百分比单位为 percent，null 表示暂无统计 |
 | `get_attendance_records` | `date?`、`refresh?` | 默认今天，只支持今天、昨天、明天；单节课程、教室、教学组、出勤状态及签到时间 |
@@ -73,9 +91,13 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 
 默认使用应用已有结果。单节考勤没有对应缓存时，会复用已连接的 AMS 按日期读取，并合并同时发起的相同查询。`refresh: true` 刷新相关的已连接来源；不为当前未连接的服务发起连接。已连接来源刷新时仍沿用应用原有的会话失效和验证处理，验证码和二次验证仍由用户在官方窗口完成。
 
-签到率沿用应用当前所选 AMS 学期，不会修改界面中的学期选择。课表依据 eBridge 课表所属学期和明确配置的校历，不能据此查询未配置学年的课表。
+在工作台右上角切换语言后，新的 MCP 连接会收到相应语言的初始化说明。重新列出工具可取得新语言的工具说明和参数提示。调用结果的状态、错误与操作指引跟随工作台语言。工具名、参数名、枚举值和返回字段保持兼容。邮件、课程标题和学校通知等原始内容保留原文。客户端缓存说明时，请重新连接或新建会话。
 
-成绩在第一次调用或显式刷新时按需读取。当前学期优先按已配置的校历确定，其他时候使用 eBridge 课表返回的学期。当前学期的分项成绩按校方学年、成绩记录和课程注册信息匹配。无法匹配学期的分项可在 `scope: "all"` 查看。
+签到率沿用应用当前所选 AMS 学期，不会修改界面中的学期选择。工作台自动从西浦官网查找并校验学生校历，结合 eBridge 课表所属学期筛选教学周。无有效校历时，不会按其他学年的日期推算课程。`get_connection_status` 的 `academicCalendar` 提供北京时间日期、学年、考试周标记、最近更新时间、加载状态和异常提示。
+
+查询今日个人考试时，调用 `get_exams` 并传入 `{"date":"today"}`。`examWeek` 是学校校历中的考试周或补考周标记，值为 `null` 表示暂无适用校历。个人场次以 `exams` 为准。请同时检查 `stale`、`complete` 和 `message`，考试表读取失败或有日期无法识别时应提示用户核对。
+
+成绩在第一次调用或显式刷新时按需读取。当前学期优先按官网学生校历确定，其他时候使用 eBridge 课表返回的学期。当前学期的分项成绩按校方学年、成绩记录和课程注册信息匹配。无法匹配学期的分项可在 `scope: "all"` 查看。
 
 ### 图书馆预约
 
@@ -111,7 +133,7 @@ Google Antigravity（App、IDE 与 CLI）共用 `%USERPROFILE%\.gemini\config\mc
 {"name":"upload_lmc_assignment","arguments":{"courseId":"12","activityId":"activity:12:assign:34","filePath":"D:/Coursework/report.pdf"}}
 ```
 
-LMC 已连接时，可在「账号与设置 → Agent 操作权限」手动开启「允许 Agent 提交 LMC 作业」并在弹窗确认学术诚信声明。LMC 重连会保留授权。手动关闭或重启工作台后，需再次手动开启并授权。开启后，仅在用户明确要求且调用传 `submit: true` 时，Agent 会在后台勾选学校的提交声明并继续提交。`submitted: true` 表示学校页面已确认提交，`false` 表示还需在学校窗口操作，`null` 表示结果待核对。需要手动确认或核对结果时，工作台会显示学校窗口。只上传时若返回 `assignment_declaration_required`，请在学校作业编辑页勾选提交声明后再试。
+LMC 已连接时，可在「账号与设置 → Agent 操作权限」手动开启「允许 Agent 提交 LMC 作业」并在弹窗确认学术诚信声明。同一账号会话过期后重连会保留授权。手动关闭开关、断开 LMC、切换账号或重启工作台后，需重新开启并授权。开启后，仅在用户明确要求且调用传 `submit: true` 时，Agent 会在后台勾选学校的提交声明并继续提交。`submitted: true` 表示学校页面已确认提交，`false` 表示还需在学校窗口操作，`null` 表示结果待核对。需要手动确认或核对结果时，工作台会显示学校窗口。只上传时若返回 `assignment_declaration_required`，请在学校作业编辑页勾选提交声明后再试。
 
 ### 西浦邮箱
 

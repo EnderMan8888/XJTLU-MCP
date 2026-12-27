@@ -1,6 +1,11 @@
 import {beijingDate} from './academic-calendar.ts'
 
 export interface LibraryTimeWindow {date:string;start:string;end:string}
+export function libraryManualWindow(now = Date.now()): LibraryTimeWindow {
+  // After closing, offer the next Beijing date. Let the user choose a start
+  // time since opening hours vary by floor.
+  return libraryNowWindow(now) ?? { date: beijingDate(now + 86_400_000), start: '', end: '22:00' }
+}
 export function libraryNowWindow(now=Date.now()):LibraryTimeWindow|null {
   const date=beijingDate(now)
   // Minute precision with a small allowance for the school request to finish.

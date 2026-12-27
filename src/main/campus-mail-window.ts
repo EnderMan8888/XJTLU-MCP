@@ -1,3 +1,4 @@
+import { msg, t } from '../shared/i18n/index.ts'
 import { BrowserWindow, dialog, shell, type Session } from 'electron'
 import { isMailNavigation, outlookMailErrorStatus } from '../security/mail-navigation'
 import { showSchoolLoginWindow } from './school-login-window'
@@ -34,7 +35,7 @@ export function createCampusMailWindow(parent: BrowserWindow, mailSession: Sessi
   onPage: (window: BrowserWindow) => void, onFailure: (message: string) => void, background = false): BrowserWindow {
 
   const window = new BrowserWindow({
-    parent, title: '西浦邮箱 · XJTLU-MCP', width: 1120, height: 780,
+    parent, title: t('西浦邮箱 · XJTLU-MCP'), width: 1120, height: 780,
     autoHideMenuBar: true, show: false,
     webPreferences: { session: mailSession, nodeIntegration: false, contextIsolation: true, sandbox: true }
   })
@@ -54,9 +55,9 @@ export function createCampusMailWindow(parent: BrowserWindow, mailSession: Sessi
     if (!window.isVisible()) { window.destroy(); return }
     try {
       const { response } = await dialog.showMessageBox(window, {
-        type: 'warning', title: '西浦邮箱', message,
-        detail: '可以重试登录，或在默认浏览器查看该入口是否可用。',
-        buttons: ['重试', '在浏览器打开', '关闭'], defaultId: 0, cancelId: 2, noLink: true,
+        type: 'warning', title: t('西浦邮箱'), message: msg(message),
+        detail: t('可以重试登录，或在默认浏览器查看该入口是否可用。'),
+        buttons: [t('重试'), t('在浏览器打开'), t('关闭')], defaultId: 0, cancelId: 2, noLink: true,
         signal: closed.signal
       })
       if (window.isDestroyed()) return

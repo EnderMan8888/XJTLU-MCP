@@ -90,8 +90,15 @@ it('Antigravity install merges mcpServers.xjtlu, handles empty config, preserves
   assert.equal(legacy.removable, true)
   assert.equal(await uninstallAntigravity(), true)
 
+  await writeFile(configPath, JSON.stringify({ mcpServers: { xjtlu: { url: 'http://localhost:39527/mcp', disabled: true } } }))
+  const disabled = await inspectAntigravityAgent(token)
+  assert.equal(disabled.installation, 'disabled')
+  assert.equal(disabled.pairing, 'unpaired')
+
   // Foreign xjtlu entry is never overwritten or removed.
-  for (const entry of [{ url: 'https://other.invalid/mcp' }, 'invalid entry', null]) {
+  for (const entry of [{ url: 'https://other.invalid/mcp' }, 'invalid entry', null,
+    { url: 'https://other.invalid/mcp', serverUrl: 'http://localhost:39527/mcp' },
+    { url: 'http://localhost:39527/mcp', serverUrl: 'https://other.invalid/mcp' }]) {
     const foreign = JSON.stringify({ mcpServers: { xjtlu: entry } })
     await writeFile(configPath, foreign, 'utf8')
     const conflict = await inspectAntigravityAgent(token)

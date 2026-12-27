@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { AgentInstallStatus, CodexPairingStatus } from '../shared/mcp.ts'
+import { compareAgentVersion } from '../shared/agent-version.ts'
 import bundleManifest from './assets/deepseek-harness/xjtlu-mcp/package.json'
 import bundleEntry from './assets/deepseek-harness/xjtlu-mcp/index.js?raw'
 import bundlePatch from './assets/deepseek-harness/xjtlu-mcp/cordis.patch.yml?raw'
@@ -42,6 +43,7 @@ function installedHarness(appData: string): string | undefined {
     if (existsSync(join(folder, 'DeepSeek Harness.exe')) &&
         existsSync(join(folder, 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'))) return folder
   }
+  return undefined
 }
 
 function desktopProfile(): string { return join(harnessHome(), 'profiles', 'desktop') }
@@ -88,11 +90,12 @@ export async function inspectDeepseekAgent(appData: string, token: string, curre
   if (enabled && version) {
     const value = await useDeepseekCredential(appData, 'inspect', token).catch(() => 'unknown')
     const pairing = (['paired', 'unpaired', 'stored', 'outdated'].includes(value) ? value : 'unknown') as CodexPairingStatus
-    const needsUpdate = version !== currentVersion || !await currentBundleAssets(location)
+    const release = compareAgentVersion(version, currentVersion)
+    const needsUpdate = release === 'older' || (release === 'current' && !await currentBundleAssets(location))
     return { installation: 'installed', pairing, version, locations, removable: true,
       detail: needsUpdate ? `可更新至 XJTLU-MCP v${currentVersion}，请从托盘退出 Harness 后再安装。` : undefined }
   }
-  if (enabled || version) return { installation: 'partial', version, locations, removable: true, detail: '插件安装或启用尚未完成。' }
+  if (enabled || version) return { installation: version ? 'disabled' : 'partial', version, locations, removable: true, detail: '插件安装或启用尚未完成。' }
   return { installation: 'not-installed', locations, removable: false }
 }
 

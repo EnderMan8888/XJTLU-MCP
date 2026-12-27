@@ -1,3 +1,5 @@
+import type { Language } from './i18n/index.ts'
+
 export const SCHOOL_SERVICES = ['ams', 'ebridge', 'library', 'lmc'] as const
 export type SchoolService = typeof SCHOOL_SERVICES[number]
 export const AUTO_RELOGIN_SERVICES = [...SCHOOL_SERVICES, 'mail'] as const
@@ -9,6 +11,8 @@ export const defaultAutoRelogin: AutoReloginSettings = {
 }
 
 export interface SettingsBridge {
+  getLanguage(): Promise<Language>
+  setLanguage(language: Language): Promise<Language>
   getAutoRelogin(): Promise<AutoReloginSettings>
   setAutoRelogin(service: AutoReloginService, enabled: boolean): Promise<AutoReloginSettings>
   getConnectAllOnStartup(): Promise<boolean>

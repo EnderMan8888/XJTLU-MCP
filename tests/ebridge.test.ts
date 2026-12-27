@@ -61,7 +61,7 @@ describe('eBridge personal exam timetable', () => {
   })
 
   it('parses school dates without timezone or locale-dependent day/month changes', () => {
-    for (const value of ['05/01/2027','Tue, 05/Jan/2027','5 January 2027','January 5, 2027','2027-01-05']) assert.equal(examDateKey(value),'2027-01-05')
+    for (const value of ['05/01/2027','Tue, 05/Jan/2027','5 January 2027','January 5, 2027','2027-01-05','2027年1月5日 星期二']) assert.equal(examDateKey(value),'2027-01-05')
     for (const value of ['31/02/2027','2027-13-01','TBC']) assert.equal(examDateKey(value),null)
   })
 })

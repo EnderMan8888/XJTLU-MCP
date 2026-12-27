@@ -1,5 +1,7 @@
 # Kimi Code 接入（Windows）
 
+> 本文保留早期客户端接入和实测记录。当前版本、配置方式与工具清单见 [MCP 接入版本](../../mcp.md#接入版本)。验收时请使用本次构建的工具清单和服务版本。
+
 更新：2026-11-23（北京时间）。本目录记录 Kimi Code 桌面端在本机接入 XJTLU-MCP 的实际配置、验证范围和交付建议。开发、文档和构建均在外层工程进行；本次仓库改动仅限本目录。
 
 ## 1. 实际客户端与本机入口
@@ -119,4 +121,4 @@ if ([Environment]::GetEnvironmentVariable('XJTLU_MCP_TOKEN','User')) { '已设�
 
 ## 8. 待验收
 
-在 Kimi Code 的新会话确认 16 项 `mcp__xjtlu__*` 工具可见，并调用一次 `mcp__xjtlu__get_connection_status`。
+在 Kimi Code 的新会话确认全部 `mcp__xjtlu__*` 工具可见，并调用一次 `mcp__xjtlu__get_connection_status`。

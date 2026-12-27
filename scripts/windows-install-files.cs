@@ -45,7 +45,7 @@ internal static partial class WindowsPackage
             int error = Marshal.GetLastWin32Error();
             if (error == 5) return false;
             if (error == 32 || error == 33) return true; // Rechecked after the workbench is stopped.
-            throw new IOException("无法检查目录或文件的访问权限。\r\n" + path + "\r\n" + new Win32Exception(error).Message);
+            throw new IOException(Localize("无法检查目录或文件的访问权限。\r\n", "Couldn’t check access to this file or folder.\r\n") + path + "\r\n" + new Win32Exception(error).Message);
         }
     }
 
@@ -53,7 +53,7 @@ internal static partial class WindowsPackage
     {
         using (var identity = WindowsIdentity.GetCurrent())
             if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
-                throw new UnauthorizedAccessException("管理员权限未获批准。");
+                throw new UnauthorizedAccessException(Localize("管理员权限未获批准。", "Administrator access is required."));
     }
 
     static bool RunElevated(string operation, string folder)
@@ -70,15 +70,15 @@ internal static partial class WindowsPackage
         }
         catch (Win32Exception error)
         {
-            var explanation = error.NativeErrorCode == 1223 ? "已取消管理员权限请求。" : "无法启动管理员文件操作。\r\n" + error.Message;
-            throw new IOException(explanation + "\r\n\r\n目标目录\r\n" + folder);
+            var explanation = error.NativeErrorCode == 1223 ? Localize("已取消管理员权限请求。", "Administrator access was cancelled.") : Localize("无法启动管理员文件操作。\r\n", "Couldn’t start the file operation as an administrator.\r\n") + error.Message;
+            throw new IOException(explanation + Localize("\r\n\r\n目标目录\r\n", "\r\n\r\nDestination folder\r\n") + folder);
         }
     }
 
 #if SETUP
 #if LITE
     const bool IsLite = true;
-    const string LiteNeedsSetup = "需要完整安装版，请下载同版本的 Setup.exe。";
+    static string LiteNeedsSetup { get { return Localize("需要完整安装版，请下载同版本的 Setup.exe。", "Download the full Setup.exe for this version to continue."); } }
 #else
     const bool IsLite = false;
 #endif
@@ -86,7 +86,7 @@ internal static partial class WindowsPackage
     static ZipArchive OpenPayload()
     {
         var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload.zip");
-        if (stream == null) throw new IOException("安装包缺少程序文件。");
+        if (stream == null) throw new IOException(Localize("安装包缺少程序文件。", "This installer is missing its program files."));
         try { return new ZipArchive(stream, ZipArchiveMode.Read); }
         catch { stream.Dispose(); throw; }
     }
@@ -100,7 +100,7 @@ internal static partial class WindowsPackage
         {
             if (entry.Name.Length == 0) continue;
             string name = entry.FullName.Replace('\\', '/');
-            if (!name.StartsWith(root, StringComparison.Ordinal)) throw new IOException("安装包目录名无效。");
+            if (!name.StartsWith(root, StringComparison.Ordinal)) throw new IOException(Localize("安装包目录名无效。", "This installer contains an invalid folder name."));
             entries.Add(name.Substring(root.Length), entry);
         }
         return entries;
@@ -126,7 +126,7 @@ internal static partial class WindowsPackage
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write)) write(stream);
             CheckLink(path);
             if (!ReplacePath(temporary, DiskPath(path), 1))
-                throw new IOException("无法替换程序文件。\r\n" + path + "\r\n" + new Win32Exception(Marshal.GetLastWin32Error()).Message);
+                throw new IOException(Localize("无法替换程序文件。\r\n", "Couldn’t replace this program file.\r\n") + path + "\r\n" + new Win32Exception(Marshal.GetLastWin32Error()).Message);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
@@ -177,7 +177,7 @@ internal static partial class WindowsPackage
         }
         catch (Exception)
         {
-            throw new IOException(LiteNeedsSetup + "\r\n\r\n预期的 Electron 版本 " + PackageVersion.Electron + "\r\n" + folder);
+            throw new IOException(LiteNeedsSetup + Localize("\r\n\r\n预期的 Electron 版本 ", "\r\n\r\nExpected Electron version ") + PackageVersion.Electron + "\r\n" + folder);
         }
     }
 #endif
@@ -208,16 +208,16 @@ internal static partial class WindowsPackage
             {
                 previous.UnionWith(ReadManifest(folder));
                 if (!File.Exists(PackagePath(folder, "resources/app/package.json")) && !previous.SetEquals(files))
-                    throw new IOException("无法核对安装目录，请确认其中的 XJTLU-MCP 安装。\r\n" + folder);
+                    throw new IOException(Localize("无法核对安装目录，请确认其中的 XJTLU-MCP 安装。\r\n", "Couldn’t verify this folder. Check that it contains a working copy of XJTLU-MCP.\r\n") + folder);
             }
             else if (Directory.EnumerateFileSystemEntries(DiskPath(folder)).Any())
-                throw new IOException("所选目录已有其他文件。请选择空目录或 XJTLU-MCP 程序目录。\r\n" + folder);
+                throw new IOException(Localize("所选目录已有其他文件。请选择空目录或 XJTLU-MCP 程序目录。\r\n", "This folder contains other files. Choose an empty folder or your existing XJTLU-MCP installation.\r\n") + folder);
         }
         foreach (var file in entries.Keys)
         {
             string destination = DiskPath(PackagePath(folder, file));
             if (Directory.Exists(destination) || (File.Exists(destination) && !previous.Contains(file)))
-                throw new IOException("安装目录有同名的用户文件，请移出后重试。\r\n" + folder + "\r\n" + file);
+                throw new IOException(Localize("安装目录有同名的用户文件，请移出后重试。\r\n", "A personal file has the same name as a program file. Move it out of this folder and try again.\r\n") + folder + "\r\n" + file);
         }
         var obsolete = previous.Except(files, StringComparer.OrdinalIgnoreCase).ToArray();
         // Retain previously owned files outside the application directory if this release does not replace them.
@@ -240,7 +240,7 @@ internal static partial class WindowsPackage
                 while (!Directory.Exists(DiskPath(parent)))
                 {
                     parent = Path.GetDirectoryName(parent);
-                    if (parent == null) throw new DirectoryNotFoundException("无法找到安装盘。\r\n" + folder);
+                    if (parent == null) throw new DirectoryNotFoundException(Localize("无法找到安装盘。\r\n", "Couldn’t find the installation drive.\r\n") + folder);
                     access = AddDirectory;
                 }
                 if (checkedDirectories.Add(parent + "|" + access) && !CanAccessPath(parent, access)) return true;
@@ -258,7 +258,7 @@ internal static partial class WindowsPackage
         {
             var plan = PlanInstall(folder, archive);
             if (NeedsProgramFileElevation(folder))
-                throw new UnauthorizedAccessException("当前权限无法写入目标目录。\r\n" + folder);
+                throw new UnauthorizedAccessException(Localize("当前权限无法写入目标目录。\r\n", "You don’t have permission to write to this folder.\r\n") + folder);
             Directory.CreateDirectory(DiskPath(folder));
             string manifest = PackagePath(folder, FileList);
             WriteManifest(manifest, plan.Manifest.Concat(plan.Obsolete));

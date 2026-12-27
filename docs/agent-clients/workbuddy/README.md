@@ -1,5 +1,7 @@
 # 腾讯 WorkBuddy 接入说明
 
+> 本文保留早期客户端接入和实测记录。当前版本、配置方式与工具清单见 [MCP 接入版本](../../mcp.md#接入版本)。验收时请使用本次构建的工具清单和服务版本。
+
 以 XJTLU-MCP V2.0 的 16 项 MCP 工具为目标，记录腾讯 WorkBuddy 桌面端在 Windows 上的接入方式、本机配对状态和「Agent 连接」页实现。工作台内已提供**「在 WorkBuddy 中安装」**一键按钮：由主进程把 `mcpServers.xjtlu` 写进客户端的 `mcp.json`，用户只需在 WorkBuddy 里点一次「信任」。协议层核对只用只读请求与脱敏状态，未连接学校业务工具、未提交预约、未下载文件。日期：2026-11-22。
 
 ## 1. 客户端核对
@@ -60,7 +62,7 @@
 
 密钥全程只在主进程内使用，不进渲染器、不进命令行、不进剪贴板、不写日志。
 
-之后仍需在 WorkBuddy 侧点一次 **信任**（客户端的安全确认，见第 4 节），再开新会话验证 16 项工具。
+之后仍需在 WorkBuddy 侧点一次 **信任**（客户端的安全确认，见第 4 节），再开新会话核对当前工具和接入版本。
 
 ### 手动方式（等效）
 
@@ -134,7 +136,7 @@
 
 ```powershell
 $env:XJTLU_MCP_TOKEN = '<从「Agent 连接」页复制的访问密钥>'
-node docs/agent-clients/workbuddy/probe-mcp.mjs
+node --experimental-strip-types docs/agent-clients/workbuddy/probe-mcp.mjs
 ```
 
 ### 客户端内未验证部分及阻碍
@@ -189,6 +191,6 @@ node docs/agent-clients/workbuddy/probe-mcp.mjs
 | --- | --- |
 | `README.md` | 本文 |
 | `mcp.xjtlu.example.json` | 无密钥、可直接合并的 `mcp.json` 片段 |
-| `probe-mcp.mjs` | 本机只读探针：初始化、16 项工具发现、`get_connection_status`、错误/缺失密钥负例，输出脱敏 |
+| `probe-mcp.mjs` | 本机只读探针：初始化、版本核对、当前工具发现、`get_connection_status`、错误/缺失密钥负例，输出脱敏 |
 
 工作台内的实现见第 8 节（`src/main/workbuddy.ts` 等），回归检查为 `tests/workbuddy.test.ts`。

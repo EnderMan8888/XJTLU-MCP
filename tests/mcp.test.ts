@@ -1,3 +1,5 @@
+import { calendarFixture } from './fixtures/calendar.ts'
+import { setLanguage } from '../src/shared/i18n/index.ts'
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { request } from 'node:http'
@@ -27,6 +29,7 @@ function fixture() {
     { code: 'DEMO102', title: 'No statistics', attendanceRate: null, sourceAttendanceRate: 0, classHours: null, attendedHours: null, absentHours: null, authorizedAbsenceHours: null }
   ] }
   ebridge.phase = 'connected'; ebridge.timetableAt = stamp; ebridge.examsAt = stamp
+  ebridge.calendar = calendarFixture()
   ebridge.timetableTerm = { year: '2026/27', semester: 1 }
   ebridge.timetable = [
     { id: 'demo', code: 'DEMO101', title: 'Example', date: 'TUE', time: '09:00 - 10:50', room: 'DEMO-ROOM', type: 'Lecture', staff: '', weeks: '1-13', group: 'D1/1' },
@@ -284,6 +287,19 @@ it('MCP restricts records to three Beijing dates and never treats an unmatched o
   assert.equal((missing.data as any).records[0].attendance, 'unavailable')
 })
 
+it('MCP uses a newer dashboard attendance result when the schedule has an older copy', async () => {
+  const f = fixture()
+  await f.queries.getAttendanceRecords({})
+  const existing = f.ams.scheduleAttendance['2026-11-17']
+  f.ams.moduleAttendance = structuredClone(existing)
+  existing.fetchedAt = new Date(now - 60_000).toISOString()
+  existing.records[0].attendance = 'unmarked'
+  const result = await f.queries.getAttendanceRecords({})
+  assert.equal(result.fetchedAt, stamp)
+  assert.equal((result.data as any).records[0].attendance, 'present')
+  assert.equal(f.counts().attendanceLoads, 1)
+})
+
 it('MCP keeps old records marked stale during source failures and does not start a new login on refresh', async () => {
   const f = fixture()
   await f.queries.getAttendanceRecords({})
@@ -333,6 +349,75 @@ function post(url: string, headers: Record<string, string>, body = '{}'): Promis
     req.on('error', reject); req.end(body)
   })
 }
+
+it('a running MCP endpoint follows language changes for tool discovery, validation and results', async t => {
+  const f = fixture()
+  const token = 'b'.repeat(64)
+  const server = await startCampusMcp(f.queries, token, '1.0.0', 0)
+  t.after(async () => { setLanguage('zh-CN'); await server.close() })
+  const client = await connect(server.url, token)
+  t.after(() => client.close())
+  const han = /\p{Script=Han}/u
+  assert.match(client.getInstructions()!, han)
+  assert.match((await client.listTools()).tools[0].description!, han)
+  setLanguage('en')
+  const english = await connect(server.url, token)
+  t.after(() => english.close())
+  assert.match(english.getInstructions()!, /Asia\/Shanghai/)
+  assert.doesNotMatch(english.getInstructions()!, han)
+  const tools = (await client.listTools()).tools
+  assert.deepEqual(tools.map(tool => tool.name), [...MCP_TOOL_NAMES])
+  for (const tool of tools) assert.doesNotMatch(JSON.stringify(tool), han, tool.name)
+  const call = async (name: typeof MCP_TOOL_NAMES[number], args: Record<string, unknown> = {}) => {
+    const result = await client.callTool({ name, arguments: args })
+    assert.doesNotMatch(JSON.stringify(result), han, name)
+    return result.structuredContent as { message: string | null; data: Record<string, any> } | undefined
+  }
+  f.ebridge.calendar.issue = '校历更新失败，正在使用上次从官网读取的校历。'
+  const status = await call('get_connection_status')
+  assert.equal(status?.data.academicCalendar.examWeek, false)
+  assert.match(status?.data.academicCalendar.message, /last copy/)
+  assert.equal((await call('get_timetable', {date:'2026-12-28'}))?.data.examWeek, true)
+  assert.equal((await call('get_exams', {date:'2027-01-01'}))?.data.examWeek, true)
+  assert.equal((await call('get_attendance_records'))?.data.records[0].attendanceLabel, 'Present')
+  f.library.booking.phase = 'connected'
+  f.sources.library.getReservations = async () => [{id:'1',seat:'3F-02',begin:'10:00',end:'12:00',status:'已签到、暂离'}]
+  assert.equal((await call('get_library_reservations'))?.data.reservations[0].status, 'Checked in, On a break')
+  f.lmc.phase = 'connected'
+  await f.sources.lmc!.refresh()
+  await f.sources.lmc!.loadCourseGrades('1')
+  f.lmc.courseGrades['1'].data!.columns[0].label = '成绩'
+  assert.equal((await call('get_lmc_grades', {courseId:'1'}))?.data.columns[0].label, 'Grade')
+  await f.sources.lmc!.loadCourse('1')
+  const activityId = 'activity:1:assign:3'
+  await f.sources.lmc!.loadActivityResult(activityId)
+  f.lmc.activityResults[activityId].data!.submissionStatus = '已提交待评分'
+  assert.equal((await call('get_lmc_grades', {courseId:'1',activityId}))?.data.submissionStatus, 'Submitted for grading')
+  f.sources.mail = {
+    getState: () => ({ ...initialMailState, phase:'connected', message:'已连接' }),
+    async list() { return {} }, async get() { return {subject:'原始主题',body:'保留邮件内容'} },
+    async send() { assert.fail('Mail must stay disabled') }
+  }
+  const permission = await call('send_email',{to:['recipient@example.invalid'],subject:'Test',body:'Test'})
+  assert.match(permission!.message!, /Agent permissions/i)
+  const mail = await client.callTool({name:'get_email_information',arguments:{id:'demo'}})
+  assert.match(JSON.stringify(mail.structuredContent), /原始主题/)
+  assert.match(JSON.stringify(mail.structuredContent), /保留邮件内容/)
+  for (const name of ['reserve_library_seat','upload_lmc_assignment','send_email','get_email_information'] as const) {
+    const invalid = await english.callTool({ name, arguments: {} })
+    assert.equal(invalid.isError, true)
+    assert.doesNotMatch(JSON.stringify(invalid), han, name)
+  }
+  f.ebridge.phase = 'verification-required'
+  assert.match((await call('get_connection_status'))?.data.ebridge.action, /verification/i)
+  f.ebridge.examsAt = null
+  assert.match((await call('get_exams'))!.message!, /eBridge/)
+  f.ebridge.phase = 'connected'
+  f.ebridge.timetable[0].title = '高等数学'
+  assert.match(JSON.stringify(await client.callTool({ name: 'get_timetable', arguments: {} })), /高等数学/)
+  setLanguage('zh-CN')
+  assert.match((await english.listTools()).tools[0].description!, han)
+})
 
 it('LMC grades tool keeps the course report separate from a submission grade', async t => {
   const f = fixture()
@@ -661,6 +746,15 @@ it('MCP service copies configuration through the main process and revokes old ke
   assert.equal((await connector.listTools()).tools.length, MCP_TOOL_NAMES.length)
   const connectorStatus = await connector.callTool({ name: 'get_connection_status', arguments: {} })
   assert.equal((connectorStatus.structuredContent as { ok?: boolean } | undefined)?.ok, true)
+  const { serverVersion, integrations } = (connectorStatus.structuredContent as any).data
+  assert.equal(serverVersion, service.getStatus().version)
+  assert.equal(serverVersion, '1.0.0')
+  assert.deepEqual(Object.keys(integrations).sort(), ['antigravity', 'codex', 'deepseek', 'doubao', 'kimi', 'mimo', 'workbuddy'])
+  for (const integration of Object.values(integrations) as { version: string }[]) assert.equal(integration.version, serverVersion)
+  assert.equal(integrations.doubao.kind, 'manual')
+  assert.equal(integrations.mimo.kind, 'registry')
+  assert.equal(integrations.kimi.kind, 'mcp')
+  assert.equal(integrations.codex.kind, 'plugin')
   await connector.close()
   const old = token
   await service.rotateKey()
@@ -671,4 +765,25 @@ it('MCP service copies configuration through the main process and revokes old ke
   await service.setEnabled(false)
   assert.equal(service.getStatus().phase, 'stopped')
   assert.throws(() => service.copyConfig('token', () => {}), /先开启/)
+})
+
+it('MCP key rotation reports storage and listener failures separately and can recover', async t => {
+  const token = 'd'.repeat(64)
+  const busy = await startCampusMcp(fixture().queries, token, '1.0.0', 0)
+  let canStore = false
+  const service = new McpService(fixture().queries, {
+    readOrCreate: async () => token,
+    rotate: async () => { if (!canStore) throw Error('storage'); return token }
+  }, '1.0.0', () => {}, Number(new URL(busy.url).port))
+  t.after(() => service.dispose())
+  try {
+    await assert.rejects(service.rotateKey(), /重置失败/)
+    assert.equal(service.getStatus().phase, 'error')
+    canStore = true
+    await assert.rejects(service.rotateKey(), /密钥已重置/)
+    assert.equal(service.getStatus().phase, 'error')
+    assert.equal(service.getStatus().url, null)
+  } finally { await busy.close() }
+  await service.setEnabled(true)
+  assert.equal(service.getStatus().phase, 'ready')
 })

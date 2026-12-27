@@ -1,3 +1,4 @@
+import { calendarFixture } from './fixtures/calendar.ts'
 import {it} from 'node:test'
 import assert from 'node:assert/strict'
 import {initialEbridgeState,type EbridgeSession} from '../src/shared/ebridge.ts'
@@ -6,7 +7,7 @@ import {matchModuleAttendance} from '../src/shared/module-attendance.ts'
 import type {ModuleAttendanceRecord} from '../src/shared/modules.ts'
 
 const course:EbridgeSession={id:'lecture',code:'DEMO101',title:'Timetable course title',date:'MON',time:'09:00 - 10:50',room:'SIP-DEMO101',type:'Lecture',staff:'',weeks:'1-3, 4-13',group:'D1/4'}
-const source=()=>({...initialEbridgeState(),timetableAt:'2026-11-17T04:00:00Z',timetableTerm:{year:'2026/27',semester:1 as const},timetable:[course]})
+const source=()=>({...initialEbridgeState(),calendar:calendarFixture(),timetableAt:'2026-11-17T04:00:00Z',timetableTerm:{year:'2026/27',semester:1 as const},timetable:[course]})
 
 it('preserves yesterday’s exact Timetable room while attaching the separate Module sign-in record',()=>{
   const yesterday=ebridgeTimetableForDate(source(),'2026-11-16')

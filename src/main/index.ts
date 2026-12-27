@@ -5,24 +5,26 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { AmsService } from './ams-service'
 import { CredentialStore } from '../infrastructure/credential-store'
 import { EbridgeCache } from '../infrastructure/ebridge-cache'
-import type { CredentialActionResult } from '../shared/credentials'
+import { newSchoolAccount, type CredentialActionResult } from '../shared/credentials'
 import { AccountService } from '../services/account-service'
 import { EbridgeService } from './ebridge-service'
 import { LibraryService } from './library-service'
 import { todayCourses } from '../shared/today-courses'
+import { beijingDate } from '../shared/academic-calendar'
 import { ebridgeTimetableForDate } from '../shared/ebridge-timetable'
 import { amsRelativeDays } from '../shared/module-attendance'
 import { CampusQueries } from '../mcp/campus-queries'
 import { McpKeyStore } from '../infrastructure/mcp-key-store'
 import { McpService } from './mcp-service'
 import { agentDisplayPath } from './agent-display-path'
-import { codexPluginLink, inspectCodexAgent, installCodexAgent, uninstallCodexAgent } from './codex-plugin'
+import { codexPluginLink, inspectCodexAgent, installCodexAgent, refreshCodexLanguage, uninstallCodexAgent } from './codex-plugin'
 import { inspectMimoAgent, saveMimoInstall, uninstallMimo } from './mimo-code'
 import { inspectWorkbuddyAgent, saveWorkbuddyInstall, uninstallWorkbuddy } from './workbuddy'
 import { inspectDeepseekAgent, installDeepseekPlugin, saveDeepseekKey, uninstallDeepseekPlugin } from './deepseek-harness'
 import { inspectKimiAgent, installKimiCode, uninstallKimiCode } from './kimi-code'
 import { inspectAntigravityAgent, installAntigravity, uninstallAntigravity } from './antigravity'
-import { AGENT_CLIENTS } from '../shared/mcp'
+import { AGENT_CLIENTS, AGENT_INTEGRATIONS } from '../shared/mcp'
+import { cleanAgentVersion, compareAgentVersion } from '../shared/agent-version'
 import { LmcService } from './lmc-service'
 import { LMC_ASSIGNMENT_INTEGRITY_URL } from '../shared/lmc'
 import { MailService } from './mail-service'
@@ -31,8 +33,10 @@ import { MailError } from '../providers/outlook-mail'
 import type { MailReadResult } from '../shared/mail'
 import { AutoReloginStore } from '../infrastructure/auto-relogin-store'
 import { AutoRelogin } from '../services/auto-relogin'
+import { AcademicCalendarService } from '../services/academic-calendar'
 import { AUTO_RELOGIN_SERVICES, type SchoolService } from '../shared/auto-relogin'
 import { z } from 'zod'
+import { language, languages, setLanguage, t } from '../shared/i18n'
 import trayIcon from './assets/tray.ico?asset'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -61,14 +65,16 @@ else {
   let lmc: LmcService
   let ebridgeRefreshChecked=false
   let moduleAttendanceKey=''
+  let campusTimer: ReturnType<typeof setInterval> | undefined
   const syncTodayAttendance=():void=>{
     if(!ams||!ebridge)return
     const a=ams.getState(),e=ebridge.getState()
+    if (a.phase === 'authenticating' || a.phase === 'expired' || a.phase === 'idle') moduleAttendanceKey = ''
     if(a.phase!=='connected'||e.phase!=='connected'||!a.moduleSnapshot||!e.timetableAt||!e.timetableTerm)return
     const today=todayCourses(e,a)
-    if(!today.known)return
+    if(!today.known||!today.rows.length)return
     const query={date:today.date,term:{academicYear:e.timetableTerm.year,semester:`SEM${e.timetableTerm.semester}`},moduleCodes:[...new Set(today.rows.map(r=>r.code))].sort()}
-    const key=JSON.stringify([query,e.timetableAt,a.moduleSnapshot.fetchedAt])
+    const key=JSON.stringify([query,e.timetableAt,a.moduleSnapshot.fetchedAt,today.week])
     if(key===moduleAttendanceKey)return
     moduleAttendanceKey=key
     void ams.loadModuleAttendance(query).catch(()=>console.error('Module attendance query could not complete.'))
@@ -77,9 +83,10 @@ else {
   const reportToday=():void=>{
     if(!process.argv.includes('--inspect-home')||homeReported||!ams||!ebridge)return
     const a=ams.getState(),e=ebridge.getState()
-    if(!e.timetableAt||!a.moduleAttendance||a.moduleAttendance.loading)return
+    if(!e.timetableAt||e.calendar.loading||!a.moduleSnapshot)return
     const today=todayCourses(e,a)
-    console.log('HOME_TODAY',JSON.stringify({source:'AMS Module Detail',known:today.known,week:today.week,courses:today.rows.length,matched:today.rows.filter(r=>r.attendance!=='unmatched'&&r.attendance!=='unavailable').length,unmatched:today.rows.filter(r=>r.attendance==='unmatched').length,issue:a.moduleAttendance.issue}))
+    if(today.rows.length&&(!today.snapshot||today.snapshot.loading))return
+    console.log('HOME_TODAY',JSON.stringify({source:'AMS Module Detail',known:today.known,week:today.week,courses:today.rows.length,matched:today.rows.filter(r=>r.attendance!=='unmatched'&&r.attendance!=='unavailable').length,unmatched:today.rows.filter(r=>r.attendance==='unmatched').length,issue:today.snapshot?.issue??null}))
     console.log('TIMETABLE_ROOMS',JSON.stringify(amsRelativeDays().map(day=>{const result=ebridgeTimetableForDate(e,day.date);return {day:day.label,known:result.known,courses:result.rows.length,withRoom:result.rows.filter(row=>!!row.room).length}})))
     homeReported=true
   }
@@ -90,6 +97,17 @@ else {
     if (main.isMinimized()) main.restore()
     main.show()
     main.focus()
+  }
+
+  const updateWindowLanguage = (): void => {
+    if (main && !main.isDestroyed()) main.setTitle(smoke ? t('XJTLU-MCP · UI 测试') : t('XJTLU-MCP · 校园信息中心'))
+    if (!tray || tray.isDestroyed()) return
+    tray.setToolTip(t('XJTLU-MCP · 校园工作台'))
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: t('打开校园工作台'), click: showWorkbench },
+      { type: 'separator' },
+      { label: t('退出 XJTLU-MCP'), click: () => app.quit() }
+    ]))
   }
 
   const trustedSender = (event: Electron.IpcMainInvokeEvent): void => {
@@ -130,13 +148,38 @@ else {
     }
     ams = new AmsService((state) => { if (main && !main.isDestroyed()) main.webContents.send('ams:state', state);syncTodayAttendance();reportToday() }, account)
     account.subscribe(ams)
+    const calendars = new AcademicCalendarService(userData, calendar => ebridge.setCalendar(calendar))
+    let timetableYear: string | undefined
     ebridge = new EbridgeService((state) => {
       if (main && !main.isDestroyed()) main.webContents.send('ebridge:state', state)
+      if (!smoke && timetableYear !== state.timetableTerm?.year) {
+        timetableYear = state.timetableTerm?.year
+        void calendars.refresh(timetableYear)
+      }
       syncTodayAttendance();reportToday()
       if(process.argv.includes('--check-ebridge-refresh')&&state.phase==='connected'&&!ebridgeRefreshChecked){ebridgeRefreshChecked=true;setTimeout(()=>{void ebridge.refresh().catch(()=>console.error('eBridge refresh check failed.'))},0)}
     }, account, process.argv.includes('--inspect-ebridge'), new EbridgeCache(userData, localCrypto))
     account.subscribe(ebridge)
+    await calendars.restore()
     await ebridge.restoreLocalCache()
+    if (!smoke) {
+      void calendars.refresh(timetableYear)
+      // The workbench may stay in the tray across midnight or resume after sleep.
+      // Only refresh attendance on a date change, with both sessions connected.
+      let lastDay = beijingDate()
+      let lastCheck = Date.now()
+      campusTimer = setInterval(() => {
+        const now = Date.now()
+        const day = beijingDate(now)
+        const changed = day !== lastDay
+        lastDay = day
+        if (changed || now < lastCheck || now - lastCheck >= 3_600_000) {
+          lastCheck = now
+          void calendars.refresh(timetableYear)
+        }
+        if (changed) syncTodayAttendance()
+      }, 60_000)
+    }
     library = new LibraryService((state) => { if (main && !main.isDestroyed()) main.webContents.send('library:state',state) },account,process.argv.includes('--inspect-library'))
     account.subscribe(library)
     lmc = new LmcService(state => { if (main && !main.isDestroyed()) main.webContents.send('lmc:state', state) }, account)
@@ -145,6 +188,7 @@ else {
     await mailArchive.load()
     const reloginSettings = new AutoReloginStore(userData)
     await reloginSettings.load()
+    setLanguage(reloginSettings.getLanguage())
     mail = new MailService(account, state => { if (main && !main.isDestroyed()) main.webContents.send('mail:state', state) }, mailArchive,
       () => !quitting && reloginSettings.enabled('mail') ? main : null)
     account.subscribe(mail)
@@ -165,7 +209,12 @@ else {
     const queries = new CampusQueries({ ams, ebridge, library, lmc, mail }, Date.now, relogin, connect)
     account.subscribe({
       cancelAccountAutomation: async () => { relogin.cancelPending(); queries.cancelPending() },
-      accountChanged: (previous, current) => { if (previous.username && current.username && previous.username !== current.username) queries.invalidate() }
+      accountChanged: (previous, current) => {
+        if (newSchoolAccount(previous, current)) {
+          moduleAttendanceKey = ''
+          queries.invalidate()
+        }
+      }
     })
     function requireConnection(service: SchoolService): never {
       const phase = connections[service].phase()
@@ -232,6 +281,16 @@ else {
       catch (error) { return { ok: false, message: error instanceof MailError ? error.message : '无法读取邮箱，请重试。' } }
     }
     const handlers = {
+      'settings:get-language': language,
+      'settings:set-language': async (value: unknown) => {
+        const next = await reloginSettings.setLanguage(z.enum(languages).parse(value))
+        setLanguage(next)
+        updateWindowLanguage()
+        await refreshCodexLanguage(codexCatalog, app.getAppPath()).catch(() => {
+          console.warn('Could not update the local Codex catalogue text.')
+        })
+        return next
+      },
       'settings:get-auto-relogin': () => reloginSettings.get(),
       'settings:set-auto-relogin': (value: unknown) => {
         const { service, enabled } = z.object({ service: z.enum(AUTO_RELOGIN_SERVICES), enabled: z.boolean() }).strict().parse(value)
@@ -253,6 +312,7 @@ else {
       'lmc:get-state': () => lmc.getState(),
       'mail:restore': () => {
         if (main && !quitting) return mail.restore(main)
+        return undefined
       },
       'mail:open': (value: unknown) => {
         if (!main || quitting) return
@@ -309,9 +369,20 @@ else {
       'mcp:get-agent-install-status': async (value: unknown) => {
         const status = await mcp.inspectClient(clients[agentClient.parse(value)].inspect)
         const locations = status.locations.map(({ label, path }) => ({ label, path: agentDisplayPath(path, agentDisplayRoots) }))
-        return { ...status, locations }
+        return { ...status, version: cleanAgentVersion(status.version), locations }
       },
-      'mcp:install-agent': (value: unknown) => mcp.pairClient(clients[agentClient.parse(value)].install),
+      'mcp:install-agent': (value: unknown) => {
+        const client = agentClient.parse(value)
+        return mcp.pairClient(async (token, url) => {
+          // Recheck on the serialized install path in case the client changed
+          // since the card was rendered. Never silently downgrade a plugin.
+          if (AGENT_INTEGRATIONS[client] !== 'mcp') {
+            const status = await clients[client].inspect(token)
+            if (compareAgentVersion(status.version, version) === 'newer') throw new Error('本机插件版本较新，请先更新工作台。')
+          }
+          await clients[client].install(token, url)
+        })
+      },
       'mcp:uninstall-agent': (value: unknown) => mcp.uninstallClient(clients[agentClient.parse(value)].uninstall),
       'mcp:open-doubao-setup': async () => {
         const link = 'doubaoapp://doubaoapp/open-url?needlaunchlog=1&channel=chat&url=https%3A%2F%2Fwww.doubao.com%2Fchat%2Fskills'
@@ -338,6 +409,7 @@ else {
       'ams:set-term': (value: unknown) => ams.setTerm(value),
       'ams:load-schedule-attendance': (value: unknown) => readSchool('ams', () => ams.loadScheduleAttendance(value, ebridge.getState())),
       'ebridge:get-state': () => ebridge.getState(),
+      'ebridge:refresh-calendar': () => calendars.refresh(timetableYear, true),
       'ebridge:connect': connect.ebridge,
       'ebridge:refresh': () => refreshSchool('ebridge', () => ebridge.refresh(false), () => ebridge.refresh()),
       'ebridge:local-cache': (value: unknown) => ebridge.setLocalCache(z.boolean().parse(value)),
@@ -370,20 +442,15 @@ else {
     for (const [channel, handler] of Object.entries(handlers)) ipcMain.handle(channel, (event, value: unknown) => { trustedSender(event); return handler(value) })
 
     main = new BrowserWindow({
-      title: 'XJTLU-MCP · 校园信息中心', width: 1220, height: 860, minWidth: 940, minHeight: 680,
+      title: t('XJTLU-MCP · 校园信息中心'), width: 1220, height: 860, minWidth: 940, minHeight: 680,
       backgroundColor: '#f6f7fb', autoHideMenuBar: true,
       webPreferences: { preload: join(here, '../preload/index.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true }
     })
     if (process.platform === 'win32') {
       try {
         tray = new Tray(trayIcon)
-        tray.setToolTip('XJTLU-MCP · 校园工作台')
         tray.on('click', showWorkbench)
-        tray.setContextMenu(Menu.buildFromTemplate([
-          { label: '打开校园工作台', click: showWorkbench },
-          { type: 'separator' },
-          { label: '退出 XJTLU-MCP', click: () => app.quit() }
-        ]))
+        updateWindowLanguage()
       } catch {
         tray?.destroy()
         tray = null
@@ -406,7 +473,7 @@ else {
     else await main.loadURL('app://desktop/index.html')
     showWorkbench()
     void mcp.setEnabled(true)
-    if (smoke) main.setTitle('XJTLU-MCP · UI 测试')
+    if (smoke) main.setTitle(t('XJTLU-MCP · UI 测试'))
     const connectAll = !smoke && !process.argv.includes('--inspect-lmc') && reloginSettings.getConnectAllOnStartup()
     const inspectStartup = !smoke && (process.argv.includes('--inspect-home') || process.argv.includes('--inspect-ebridge') || process.argv.includes('--check-ebridge-refresh'))
     if (connectAll || inspectStartup) void ams.openLogin().catch(() => console.error('AMS initial connection failed.'))
@@ -425,6 +492,7 @@ else {
   app.on('before-quit', () => {
     if (quitting) return
     quitting = true
+    clearInterval(campusTimer)
     tray?.destroy()
     tray = null
     void mcp?.dispose()

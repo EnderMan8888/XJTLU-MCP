@@ -81,6 +81,7 @@ export class MailService {
       const { signal } = this.recoveryScope
       void this.check().then(() => {
         if (!signal.aborted && removed) return this.reconnect()
+        return undefined
       })
     })
   }
@@ -466,6 +467,7 @@ export class MailService {
     } catch {
       if (!scope.signal.aborted && this.archive.revision === revision) this.updateArchive(archiveUnavailable)
     }
+    return undefined
   }
 
   async history(folder: MailFolder): Promise<MailHistory> {

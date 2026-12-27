@@ -1,13 +1,15 @@
+import { t } from '../shared/i18n/index.ts'
 import { BrowserWindow, session, type Session } from 'electron'
 import { AmsError, fetchTimetable } from '../providers/ams'
 import { academicTermSchema, fetchModuleSnapshot, fetchTermOptions } from '../providers/ams-modules'
 import { fetchModuleRecords, moduleAttendanceQuerySchema } from '../providers/ams-module-records'
 import { AMS_ENTRY, AMS_MODULE_SOURCE, AMS_ORIGIN, AMS_SOURCE, canRetrySchoolLogin, initialState, schoolLoginAction, type AmsState } from '../shared/ams'
 import type { AcademicTerm, ModuleAttendanceSnapshot } from '../shared/modules'
-import { amsRelativeDays } from '../shared/module-attendance'
+import { amsRelativeDays, attendanceForDay } from '../shared/module-attendance'
 import { ebridgeTimetableForDate } from '../shared/ebridge-timetable'
 import type { EbridgeState } from '../shared/ebridge'
-import type { CredentialStatus } from '../shared/credentials'
+import { newSchoolAccount, type CredentialStatus } from '../shared/credentials'
+import { SessionCleanup } from '../services/session-cleanup'
 import type { AccountConsumer, AccountService } from '../services/account-service'
 import { buildAutomaticLoginScript, buildLoginInspectionScript, isAuthenticationOrigin, isCredentialPage, SCHOOL_VERIFICATION_MESSAGE } from '../security/login-policy'
 import { isAbortedNavigation, schoolLoginFailure, SCHOOL_MANUAL_LOGIN_MESSAGE, showSchoolLoginWindow } from './school-login-window'
@@ -43,6 +45,10 @@ export class AmsService implements AccountConsumer {
   private currentTerm: AcademicTerm | null = null
   private selectedTerm: AcademicTerm | null = null
   private disposed = false
+  private readonly cleanup = new SessionCleanup(async () => {
+    await this.school.clearStorageData()
+    await this.school.clearCache()
+  })
 
   constructor(private readonly publish: (state: AmsState) => void, private readonly account: AccountService) {
     this.school = session.fromPartition('persist:xjtlu-ams')
@@ -57,6 +63,17 @@ export class AmsService implements AccountConsumer {
   getState(): AmsState { return structuredClone(this.state) }
   private update(next: Partial<AmsState>): void { if (!this.disposed) { this.state = { ...this.state, ...next }; this.publish(this.getState()) } }
   private stopWatch(): void { if (this.watch) clearInterval(this.watch); this.watch = null }
+
+  private dropSessionToken(): void {
+    this.token = ''
+    // Old requests will no longer pass valid(). Clear their pending flags
+    // before publishing the next phase, retaining any previously read marks.
+    for (const snapshot of [this.state.moduleAttendance, ...Object.values(this.state.scheduleAttendance)]) {
+      if (!snapshot?.loading) continue
+      snapshot.loading = false
+      snapshot.issue = '单节考勤读取未完成，请刷新 AMS 数据后重试。'
+    }
+  }
 
   private attention(text: string): void {
     const newlyRequired = this.state.phase !== 'verification-required'
@@ -84,7 +101,7 @@ export class AmsService implements AccountConsumer {
     this.pending = null
     this.submitted = false
     this.manual = manual
-    this.token = ''
+    this.dropSessionToken()
     this.currentTerm = null
     this.stopWatch()
     this.authenticating = false
@@ -96,7 +113,7 @@ export class AmsService implements AccountConsumer {
     this.authenticating = true
     this.deadline = Date.now() + 60_000
     const win = new BrowserWindow({
-      title: '西浦官方认证 · AMS', width: 1180, height: 800, minWidth: 800, show,
+      title: t('西浦官方认证 · AMS'), width: 1180, height: 800, minWidth: 800, show,
       autoHideMenuBar: true,
       webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
     })
@@ -125,6 +142,7 @@ export class AmsService implements AccountConsumer {
   }
 
   async openLogin(userInitiated = false): Promise<void> {
+    if (this.cleanup.required) await this.cleanup.clear()
     if (userInitiated && canRetrySchoolLogin(this.state.phase)) return this.reconnect()
     if (this.state.phase === 'manual-login-required') return
     if (this.state.phase === 'verification-required') { await this.showLogin(); return }
@@ -135,6 +153,7 @@ export class AmsService implements AccountConsumer {
   }
 
   async showLogin(): Promise<void> {
+    if (this.cleanup.required) await this.cleanup.clear()
     const win = this.login
     if (canRetrySchoolLogin(this.state.phase)) {
       if (!win || win.isDestroyed() || (!this.watch && (win.webContents.isLoadingMainFrame() || !isAuthenticationOrigin(win.webContents.getURL())))) {
@@ -219,7 +238,7 @@ export class AmsService implements AccountConsumer {
   }
 
   accountChanged(previous: CredentialStatus, current: CredentialStatus): void {
-    if (previous.username && current.username && previous.username !== current.username) {
+    if (newSchoolAccount(previous, current)) {
       void this.clearSession().then(() => this.openLogin()).catch(() => this.fail('切换学校账号失败，请重试连接。'))
     } else if (current.saved && this.state.phase !== 'connected') {
       void this.reconnect().catch(() => this.fail('重新连接失败，请重试。'))
@@ -227,6 +246,7 @@ export class AmsService implements AccountConsumer {
   }
 
   async reconnect(userInitiated = true): Promise<void> {
+    if (this.cleanup.required) await this.cleanup.clear()
     if (userInitiated) this.recoveries = 0
     const generation = ++this.generation
     this.authenticating = false
@@ -235,7 +255,14 @@ export class AmsService implements AccountConsumer {
     this.login = null
     previous?.destroy()
     this.closeSourceWindows()
-    await this.school.clearStorageData({ origin: AMS_ORIGIN, storages: ['localstorage'] })
+    this.dropSessionToken()
+    this.update({ phase: 'authenticating', message: '正在后台恢复学校会话，必要时自动填写账号并登录…' })
+    try {
+      await this.school.clearStorageData({ origin: AMS_ORIGIN, storages: ['localstorage'] })
+    } catch {
+      if (generation === this.generation && !this.disposed) this.fail('重新连接失败，请重试。')
+      throw new Error('重新连接失败，请重试。')
+    }
     if (generation === this.generation && !this.disposed) this.beginLogin(false)
   }
 
@@ -266,7 +293,7 @@ export class AmsService implements AccountConsumer {
   }
 
   private expire(): void {
-    this.token = ''
+    this.dropSessionToken()
     this.update({ phase: 'expired', message: 'AMS 会话已过期，请重新连接。' })
   }
 
@@ -279,11 +306,11 @@ export class AmsService implements AccountConsumer {
       fetchModuleSnapshot(this.token, term, fetcher),
       this.state.termOptions.academicYears.length ? Promise.resolve(this.state.termOptions) : fetchTermOptions(this.token, fetcher)
     ])
-    if (generation !== this.generation || this.disposed) return
+    if (generation !== this.generation || this.disposed || !this.token) return
     const authenticationFailure = [timetable, modules, terms].some((result) => result.status === 'rejected' && result.reason instanceof AmsError && result.reason.kind === 'auth')
     if (authenticationFailure) {
       if (!recover) { this.expire(); return }
-      this.token = ''
+      this.dropSessionToken()
       if (!this.manual && this.recoveries++ < 1) { await this.reconnect(false); return }
       this.loginFailed('学校会话未能建立。', false)
       return
@@ -360,8 +387,8 @@ export class AmsService implements AccountConsumer {
     if(!day.known||!ebridge.timetableTerm)throw new AmsError('schema',day.message??'请先刷新 eBridge Timetable。')
     const term={academicYear:ebridge.timetableTerm.year,semester:`SEM${ebridge.timetableTerm.semester}`}
     const moduleCodes=[...new Set(day.rows.map(session=>session.code))].sort()
-    const home=this.state.moduleAttendance
-    if(home?.date===date&&home.term.academicYear===term.academicYear&&home.term.semester===term.semester&&!home.loading&&!home.issue&&home.fetchedAt&&home.fetchedAt>=(this.state.fetchedAt??'')&&moduleCodes.every(code=>home.moduleCodes.includes(code))){
+    const home=attendanceForDay(this.state,day,ebridge.timetableTerm)
+    if(home&&home===this.state.moduleAttendance&&!home.loading&&!home.issue&&home.fetchedAt&&home.fetchedAt>=(this.state.fetchedAt??'')){
       this.update({scheduleAttendance:{...this.state.scheduleAttendance,[date]:{...structuredClone(home),moduleCodes}}})
       return
     }
@@ -369,11 +396,13 @@ export class AmsService implements AccountConsumer {
   }
 
   async openSource(): Promise<void> {
+    if (this.cleanup.required) await this.cleanup.clear()
     if (schoolLoginAction(this.state.phase)) return this.showLogin()
     if (this.token && this.state.phase === 'connected') { await this.openSourceWindow(AMS_SOURCE); return }
     this.beginLogin(true, AMS_SOURCE)
   }
   async openModuleSource(): Promise<void> {
+    if (this.cleanup.required) await this.cleanup.clear()
     if (schoolLoginAction(this.state.phase)) return this.showLogin()
     if (this.token && this.state.phase === 'connected') { await this.openSourceWindow(AMS_MODULE_SOURCE); return }
     this.beginLogin(true, AMS_MODULE_SOURCE)
@@ -381,7 +410,7 @@ export class AmsService implements AccountConsumer {
   private async openSourceWindow(url: string): Promise<void> {
     if (this.disposed || !isSchoolUrl(url)) return
     const viewer = new BrowserWindow({
-      title: '西浦官方页面 · AMS', width: 1180, height: 800, minWidth: 800, show: true,
+      title: t('西浦官方页面 · AMS'), width: 1180, height: 800, minWidth: 800, show: true,
       autoHideMenuBar: true,
       webPreferences: { session: this.school, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
     })
@@ -410,10 +439,10 @@ export class AmsService implements AccountConsumer {
     this.login?.destroy()
     this.login = null
     this.closeSourceWindows()
-    await this.school.clearStorageData()
-    await this.school.clearCache()
     this.state = initialState()
+    this.scheduleAttendanceGeneration.clear()
     this.update({ message: 'AMS 会话和课表已清除；学校账号仍由首页统一管理。' })
+    await this.cleanup.clear()
   }
 
   dispose(): void {

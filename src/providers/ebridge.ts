@@ -1,4 +1,4 @@
-import type { EbridgeCourse, EbridgeExam, EbridgeSession, EbridgeTerm } from '../shared/ebridge'
+import { compareExams, type EbridgeCourse, type EbridgeExam, type EbridgeSession, type EbridgeTerm } from '../shared/ebridge.ts'
 
 export interface PortalLink { text: string; href: string }
 export interface PortalTable { headers: string[]; rows: string[][]; caption: string }
@@ -52,6 +52,7 @@ export function parseTimetableTerm(label:string):EbridgeTerm|null {
 // cannot swap January 5 and May 1 or change the displayed UTC+8 exam date.
 export function examDateKey(value: string): string | null {
   const text = value.trim().replace(/^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)\b[,\s]*/i, '')
+    .replace(/^(20\d{2})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s*(?:星期|周)[一二三四五六日天])?$/, '$1-$2-$3')
   const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']
   let year: number, month: number, day: number
   let match: RegExpMatchArray | null
@@ -94,7 +95,7 @@ export function parseExams(documents: PortalDocument[]): EbridgeExam[] | null {
       exams.push({id: JSON.stringify(Object.values(exam)), ...exam})
     }
   }
-  return recognized ? [...new Map(exams.map(exam => [exam.id,exam])).values()].sort((a,b) => (a.dateKey || '9999').localeCompare(b.dateKey || '9999') || a.startTime.localeCompare(b.startTime, 'en', {numeric:true}) || a.code.localeCompare(b.code)) : null
+  return recognized ? [...new Map(exams.map(exam => [exam.id,exam])).values()].sort(compareExams) : null
 }
 
 export function parseCourses(documents: PortalDocument[]): EbridgeCourse[] | null {

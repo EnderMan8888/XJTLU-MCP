@@ -1,3 +1,4 @@
+import { redactedText } from '../../shared/i18n/index.ts'
 import type { LmcNotification } from '../../shared/lmc'
 
 interface NotificationContent { title: string; course: string; author: string; body: string; preview: string; canExpand: boolean }
@@ -5,7 +6,7 @@ interface NotificationContent { title: string; course: string; author: string; b
 // Format the plain notification text already in memory. Never render school HTML.
 export function notificationContent(item: Pick<LmcNotification, 'title' | 'body' | 'source'>): NotificationContent {
   const clean = (value: string): string => value.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').split('\n').map(line => line.trim().replace(/[\t ]+/g, ' ')).join('\n').replace(/\n{3,}/g, '\n\n').trim()
-  let title = item.title.trim(), course = '', author = '', body = clean(item.body)
+  let title = redactedText(item.title).trim(), course = '', author = '', body = clean(redactedText(item.body))
   if (item.source === 'mod_forum') {
     const subject = title.match(/^([^\n:]{1,160}):\s+(.+)$/)
     if (subject) { course = subject[1]; title = subject[2] }

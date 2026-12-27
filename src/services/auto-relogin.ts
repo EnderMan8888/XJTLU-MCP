@@ -59,8 +59,13 @@ export class AutoRelogin {
   async read<T>(service: SchoolService, read: () => Promise<T>, afterReconnect = read): Promise<T | undefined> {
     const connection = this.connections[service]
     const revision = this.revision
+    const readAfterReconnect = async (): Promise<T | undefined> => {
+      if (revision !== this.revision) return
+      const value = await afterReconnect()
+      return revision === this.revision ? value : undefined
+    }
     if (connection.phase() !== 'connected') {
-      if (await this.ensureConnected(service) && revision === this.revision) return afterReconnect()
+      if (await this.ensureConnected(service)) return readAfterReconnect()
       return
     }
     const recover = async (): Promise<boolean> => {
@@ -69,10 +74,11 @@ export class AutoRelogin {
     let result: T
     try { result = await read() }
     catch (error) {
-      if (await recover()) return afterReconnect()
+      if (revision !== this.revision) return
+      if (await recover()) return readAfterReconnect()
       throw error
     }
-    if (connection.phase() !== 'connected' && await recover()) return afterReconnect()
-    return result
+    if (connection.phase() !== 'connected' && await recover()) return readAfterReconnect()
+    return revision === this.revision ? result : undefined
   }
 }
